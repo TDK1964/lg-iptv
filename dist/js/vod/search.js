@@ -49,7 +49,7 @@ function initSearchEngine() {
   var seriesUrl = apiUrl('action=get_series');
   try {
     if (typeof Worker === 'undefined') throw new Error('no worker');
-    searchWorker = new Worker('../dist/js/vod-search-worker.js');
+    searchWorker = new Worker(Nav.root + 'dist/js/vod-search-worker.js');
     searchUseWorker = true;
     searchWorker.onmessage = function (ev) {
       var d = ev.data || {};
@@ -75,20 +75,14 @@ function initSearchEngine() {
     initFallbackSearch(movieUrl, seriesUrl);
   }
 }
+
+/* Rows and results are both shaped by Models (searchRow / fromSearchRow), the
+   same functions the worker uses, so the two engines return identical items. */
 function buildIndexInto(idx, arr, type) {
   if (!Array.isArray(arr)) return;
   for (var i = 0; i < arr.length; i++) {
-    var m = arr[i],
-      id = type === 'series' ? m.series_id : m.stream_id;
-    if (id === undefined || id === null) continue;
-    var nm = m.name || m.title || '';
-    idx.push({
-      id: id,
-      type: type,
-      name: nm,
-      lc: nm.toLowerCase(),
-      icon: m.stream_icon || m.cover || m.cover_big || m.icon || ''
-    });
+    var row = Models.searchRow(arr[i], type);
+    if (row) idx.push(row);
   }
 }
 function initFallbackSearch(movieUrl, seriesUrl) {
@@ -117,17 +111,7 @@ function mainThreadSearch(q) {
   for (var i = 0; i < searchIndex.length && out.length < SEARCH_LIMIT; i++) {
     var it = searchIndex[i];
     if (it.lc.indexOf(q) === -1) continue;
-    if (it.type === 'series') out.push({
-      series_id: it.id,
-      name: it.name,
-      cover: it.icon,
-      __type: 'series'
-    });else out.push({
-      stream_id: it.id,
-      name: it.name,
-      stream_icon: it.icon,
-      __type: 'movie'
-    });
+    out.push(Models.fromSearchRow(it));
   }
   return out;
 }

@@ -8,7 +8,53 @@ concurrency:
 permissions:
   contents: write
 jobs:
+  # Everything must pass before anything is released to TVs. A failure here
+  # stops the release job below, so a broken build never reaches users.
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      # Babel, the polyfill bundle and the stylesheets — the tests run against
+      # this fresh build, exactly what gets packaged.
+      - name: Build
+        run: npm run build
+
+      # Fails on any browser API or CSS feature the oldest TVs lack
+      # (eslint.config.mjs, stylelint.config.mjs).
+      - name: Compatibility lint
+        run: npm run lint
+
+      - name: Unit tests
+        run: npm run test:unit
+
+      # Google Chrome, not Playwright's Chromium: only Chrome decodes H.264/AAC.
+      - name: Install Chrome
+        run: command -v google-chrome >/dev/null || npx playwright install --with-deps chrome
+
+      - name: End-to-end tests
+        run: npm run test:e2e
+
+      - name: Upload test report
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: playwright-report
+          path: playwright-report
+          retention-days: 14
+
   release:
+    needs: test
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
@@ -40,14 +86,14 @@ jobs:
       - name: Setup Node
         uses: actions/setup-node@v4
         with:
-          node-version: '18'
+          node-version: '22'
 
       - name: Install dependencies
         run: npm ci
 
-      # Run Babel to transpile js/ (including js/core, js/data, js/livetv)
-      # into dist/js, preserving the directory layout the pages reference.
-      - name: Build with Babel
+      # Babel (dist/js), the polyfill bundle (dist/js/vendor) and the
+      # stylesheets (dist/css) — the same build the test job checked.
+      - name: Build
         run: npm run build
 
       # Install ares-cli and package the IPK
@@ -60,10 +106,14 @@ jobs:
           sed -i "s|rimraf = require('rimraf'),|rimraf = (p, cb) => require('rimraf').rimraf(p).then(() => cb(), cb),|" "$PACKAGE_JS"
           echo "Patched: $(grep 'rimraf =' $PACKAGE_JS | head -1)"
 
-      # .packageignore excludes node_modules/, .babelrc etc.
+      # Only what the app loads goes into the package, listed in
+      # tools/package-files.js. ares-package has no ignore file: given the
+      # checkout it copied all of it — node_modules, .git, the tests — and
+      # every TV downloaded 30 MB per update for an app of about 1 MB.
       - name: Package IPK
         run: |
-          ares-package --no-minify . --outdir ./output
+          node tools/package-files.js output/app
+          ares-package --no-minify output/app --outdir ./output
 
       # Compute SHA256 and generate manifest.json
       - name: Generate manifest.json
@@ -99,7 +149,9 @@ jobs:
           VERSION=${{ steps.version.outputs.version }}
           git config user.name  "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
-          git add appinfo.json manifest.json index.html pages/livetv.html
+          # dist/bundles/screen-livetv.js: Live TV as a screen of index.html, built
+          # from pages/livetv.html above — the version label is in its markup.
+          git add appinfo.json manifest.json index.html pages/livetv.html dist/bundles/screen-livetv.js
           git commit -m "chore: bump version to $VERSION [skip ci]"
           git push
 

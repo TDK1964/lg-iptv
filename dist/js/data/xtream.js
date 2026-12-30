@@ -67,6 +67,8 @@ function _xtAuthProblem(result) {
 function xtreamLogin(_x) {
   return _xtreamLogin.apply(this, arguments);
 }
+/* Both lists are shaped by Models at the boundary, so every screen — Live TV,
+   catch-up, the homepage prewarm — gets the same fields however it asked. */
 function _xtreamLogin() {
   _xtreamLogin = _asyncToGenerator(/*#__PURE__*/_regenerator().m(function _callee(cfg) {
     var urls, authProblem, _iterator, _step, url, probe, result, problem, _t, _t2;
@@ -150,7 +152,7 @@ function xtreamGetLiveChannels(_x2) {
 }
 function _xtreamGetLiveChannels() {
   _xtreamGetLiveChannels = _asyncToGenerator(/*#__PURE__*/_regenerator().m(function _callee2(cfg) {
-    var data, _t3;
+    var data, rows, _t3;
     return _regenerator().w(function (_context2) {
       while (1) switch (_context2.p = _context2.n) {
         case 0:
@@ -161,7 +163,10 @@ function _xtreamGetLiveChannels() {
           });
         case 1:
           data = _context2.v;
-          return _context2.a(2, Array.isArray(data) ? data : data && data.data || []);
+          rows = Array.isArray(data) ? data : data && data.data || [];
+          return _context2.a(2, rows.map(function (row) {
+            return Models.channel(row);
+          }));
         case 2:
           _context2.p = 2;
           _t3 = _context2.v;
@@ -188,7 +193,9 @@ function _xtreamGetCategories() {
           return Net.json(_xtApi(cfg, 'action=get_live_categories'));
         case 1:
           data = _context3.v;
-          return _context3.a(2, Array.isArray(data) ? data : []);
+          return _context3.a(2, Array.isArray(data) ? data.map(function (row) {
+            return Models.category(row);
+          }) : []);
         case 2:
           _context3.p = 2;
           _t4 = _context3.v;
@@ -201,6 +208,12 @@ function _xtreamGetCategories() {
 function xtreamGetEPG(_x4, _x5) {
   return _xtreamGetEPG.apply(this, arguments);
 }
+/* Xtream base64-encodes guide text, and the bytes inside are UTF-8. atob()
+   alone returns those bytes one character each, which is right for plain
+   English and wrong for everything else: "Café" came out as "CafÃ©", and
+   Arabic, Greek or Cyrillic titles came out as unreadable runs of accented
+   Latin. The escape/decodeURIComponent pair is the ES5 way to reassemble UTF-8;
+   if the bytes aren't valid UTF-8 the raw decode is kept. */
 function _xtreamGetEPG() {
   _xtreamGetEPG = _asyncToGenerator(/*#__PURE__*/_regenerator().m(function _callee4(cfg, streamId) {
     var data, _t5;
@@ -230,10 +243,19 @@ function _xtreamGetEPG() {
 }
 function xtreamDecodeEPG(str) {
   if (!str) return '';
+  var s = String(str);
+  var b64 = s.replace(/\s+/g, '');
+  if (!/^[A-Za-z0-9+/]*={0,2}$/.test(b64) || b64.length % 4 === 1) return s;
+  var bin;
   try {
-    return atob(str);
+    bin = atob(b64);
   } catch (e) {
-    return str;
+    return s;
+  }
+  try {
+    return decodeURIComponent(escape(bin));
+  } catch (e) {
+    return bin;
   }
 }
 

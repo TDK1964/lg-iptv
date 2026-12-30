@@ -10,6 +10,8 @@
 
 /* ── Lazy image loader ───────────────────────────────────────────── */
 var imgObserver = ('IntersectionObserver' in window)
+    // Feature-detected on the line above; webOS 3/4 take the fallback path.
+    // eslint-disable-next-line compat/compat
     ? new IntersectionObserver(function (entries) {
         entries.forEach(function (en) {
             if (en.isIntersecting) {
@@ -28,7 +30,7 @@ function lazyImg(img, src) {
 }
 
 /* ── Card factory ────────────────────────────────────────────────── */
-function posterOf(m) { return m.stream_icon || m.cover || m.cover_big || m.icon || m.backdrop_path || ''; }
+function posterOf(m) { return Models.poster(m); }
 function titleOf(m)  { return m.name || m.title || 'Untitled'; }
 function yearOf(m)   { return String(m.year || m.releaseDate || m.releasedate || '').slice(0, 4); }
 function ratingOf(m) { return parseFloat(m.rating || m.rating_5based || 0) || 0; }

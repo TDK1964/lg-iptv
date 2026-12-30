@@ -24,9 +24,46 @@ function _toPrimitive(t, r) { if ("object" != _typeof(t) || !t) return t; var e 
  * "Playing" = success; a stream that is actually running is never second-
  * guessed (an earlier decoded-frame heuristic falsely failed HDR playback). If
  * a stream plays but is black, the user cycles engines manually with RED.
+ * The one exception is a LIVE channel whose picture stops moving altogether
+ * after it was playing — see "Live freeze recovery" below.
  *
  * Remote: RED = cycle engine, GREEN = diagnostics, YELLOW = lowest quality.
  */
+
+/* ── Live freeze recovery ─────────────────────────────────────────────────────
+   A live HLS playlist only lists the last ~30s of the channel; the player has
+   to keep re-fetching it to get further. When that refresh stops working the
+   stream plays out what it had and then freezes — no error event, nothing for
+   the tier logic to react to — and the only way out used to be changing
+   channel by hand, which "fixed" it for another 30s. (Reported on webOS 26,
+   which plays live .m3u8 natively; see _recoverStall for what is tried.)
+
+   LIVE_STALL_MS is how long the picture may stand still before it counts as a
+   freeze rather than a rebuffer. LIVE_HINT_AFTER_MS is how long HLS.js must
+   run cleanly after rescuing a frozen native stream before the app concludes
+   that, on this TV, live channels should start on HLS.js. */
+var LIVE_STALL_MS = 8000;
+var LIVE_HINT_AFTER_MS = 120000;
+var PLAYBACK_LOG_KEY = "iptv_playback_log";
+
+/* Blob URLs for downloaded subtitles. The WebKit in webOS 1/2 only has them
+   as webkitURL. */
+// eslint-disable-next-line compat/compat
+var _ObjectURL = window.URL || window.webkitURL;
+
+/* Freezes and recoveries, newest first, for Settings → Diagnostics. The GREEN
+   overlay shows the current stream's history, but only while it is open — this
+   is what lets a "it froze earlier" report be checked after the fact. */
+function _logPlaybackEvent(text) {
+  if (typeof Store === "undefined") return;
+  var log = Store.get(PLAYBACK_LOG_KEY, []);
+  if (!Array.isArray(log)) log = [];
+  log.unshift({
+    ts: Date.now(),
+    text: text
+  });
+  Store.set(PLAYBACK_LOG_KEY, log.slice(0, 10));
+}
 
 /* Where the loaded subtitles came from, or why there are none — the companion
    to the episode line, and the answer to "why are there no subtitles" that used
@@ -126,10 +163,14 @@ var IPTVPlayer = /*#__PURE__*/function () {
         clearInterval(this._diagTimer);
         this._diagTimer = null;
       }
+      if (this._onKey) {
+        window.removeEventListener("keydown", this._onKey, true);
+        this._onKey = null;
+      }
       this._resetVideo();
       (this._extSubs || []).forEach(function (t) {
         try {
-          URL.revokeObjectURL(t.blobUrl);
+          _ObjectURL.revokeObjectURL(t.blobUrl);
         } catch (_) {}
       });
       this._extSubs = [];
@@ -146,8 +187,12 @@ var IPTVPlayer = /*#__PURE__*/function () {
     key: "_setupKeys",
     value: function _setupKeys() {
       var self = this;
-      window.addEventListener("keydown", function (e) {
+      /* Kept so destroy() can take it off: the film player (js/player-vod.js)
+         makes a player per film. */
+      this._onKey = function (e) {
         if (typeof Multiview !== "undefined" && Multiview.isOpen()) return;
+        // Live TV hidden behind another screen of index.html (js/shell.js).
+        if (!Nav.shown(self.video)) return;
         var kc = e.keyCode || e.which;
         if (kc === 403 /* RED */ || kc === 67 /* 'c' */) {
           e.preventDefault();
@@ -159,16 +204,20 @@ var IPTVPlayer = /*#__PURE__*/function () {
           e.preventDefault();
           self.tryLowestQuality();
         }
-      }, true);
+      };
+      window.addEventListener("keydown", this._onKey, true);
     }
 
     // ── UI messages ─────────────────────────────────────────────────────────────
     // Resolved once and cached: a Multiview tile passes its own element, and the
-    // main player falls back to the page's single #player-msg.
+    // main player takes the #player-msg in its own wrap — as screens of one page
+    // (js/shell.js), Live TV and the film player each have one.
   }, {
     key: "_msgTarget",
     value: function _msgTarget() {
-      if (this._msgEl === null) this._msgEl = document.getElementById("player-msg");
+      if (this._msgEl === null) {
+        this._msgEl = this._pipWrap && this._pipWrap.querySelector("#player-msg") || document.getElementById("player-msg");
+      }
       return this._msgEl;
     }
   }, {
@@ -209,7 +258,7 @@ var IPTVPlayer = /*#__PURE__*/function () {
     // Brief centred toast (engine name when cycling).
   }, {
     key: "_flash",
-    value: function _flash(text) {
+    value: function _flash(text, ms) {
       var el = this._flashEl;
       if (!el) {
         el = document.createElement("div");
@@ -223,7 +272,7 @@ var IPTVPlayer = /*#__PURE__*/function () {
       var self = this;
       this._flashTimer = setTimeout(function () {
         if (self._flashEl) self._flashEl.style.display = "none";
-      }, 1500);
+      }, ms || 1500);
     }
 
     // ── Diagnostics overlay (GREEN) ─────────────────────────────────────────────
@@ -312,7 +361,7 @@ var IPTVPlayer = /*#__PURE__*/function () {
         frames = this._decodedFrames();
       var audio = this.listAudioTracks();
       var subs = this.listSubtitles();
-      this._diagEl.textContent = ["engine  : " + (this._activeEngine || "—") + (this._manual ? " (manual)" : "") + "   tier " + ((this._attemptIdx || 0) + 1) + "/" + (this._attempts && this._attempts.length || 1), "res     : " + (v.videoWidth || 0) + "×" + (v.videoHeight || 0), "codec   : " + (this._codecs ? (this._codecs.v || "?") + " / " + (this._codecs.a || "?") : "n/a (native)"), "time    : " + (v.currentTime || 0).toFixed(1) + (isFinite(v.duration) ? " / " + v.duration.toFixed(1) : " (live)") + "   paused:" + v.paused, "ready   : " + v.readyState + "   network:" + v.networkState, "frames  : " + (frames < 0 ? "n/a" : frames), "audio   : " + this._trackSummary(audio, v.audioTracks, typeof v.audioTracks !== "undefined"), "subs    : " + this._trackSummary(subs, v.textTracks, typeof v.textTracks !== "undefined"), "source  : " + this._sourceDesc(), "sub adj : delay " + this.getSubDelay().toFixed(2) + "s   pos " + this.getSubPosition(), "episode : " + _episodeDiag(), "sub src : " + _subsDiag(), "error   : " + (v.error ? _mediaErrText(v.error) : "—"), "lowQ    : " + (this._lowQuality ? "on" : "off"), "tried   : " + (this._diag && this._diag.length ? this._diag.join(" | ") : "—"), "", "(RED cycle · GREEN close · YELLOW lowest)"].join("\n");
+      this._diagEl.textContent = ["engine  : " + (this._activeEngine || "—") + (this._manual ? " (manual)" : "") + "   tier " + ((this._attemptIdx || 0) + 1) + "/" + (this._attempts && this._attempts.length || 1), "res     : " + (v.videoWidth || 0) + "×" + (v.videoHeight || 0), "codec   : " + (this._codecs ? (this._codecs.v || "?") + " / " + (this._codecs.a || "?") : "n/a (native)"), "time    : " + (v.currentTime || 0).toFixed(1) + (isFinite(v.duration) ? " / " + v.duration.toFixed(1) : " (live)") + "   paused:" + v.paused + "   muted:" + v.muted + (this._autoMuted ? " (autoplay)" : ""), "ready   : " + v.readyState + "   network:" + v.networkState, "frames  : " + (frames < 0 ? "n/a" : frames), "audio   : " + this._trackSummary(audio, v.audioTracks, typeof v.audioTracks !== "undefined"), "subs    : " + this._trackSummary(subs, v.textTracks, typeof v.textTracks !== "undefined"), "source  : " + this._sourceDesc(), "sub adj : delay " + this.getSubDelay().toFixed(2) + "s   pos " + this.getSubPosition(), "episode : " + _episodeDiag(), "sub src : " + _subsDiag(), "error   : " + (v.error ? _mediaErrText(v.error) : "—"), "lowQ    : " + (this._lowQuality ? "on" : "off"), "freezes : " + (this._stalls || 0) + (this._stallEscalated ? "   (native → HLS.js tried)" : "") + (_liveEngineHint() ? "   live starts on: " + _liveEngineHint() : ""), "tried   : " + (this._diag && this._diag.length ? this._diag.join(" | ") : "—"), "", "(RED cycle · GREEN close · YELLOW lowest)"].join("\n");
     }
 
     // ── Engine plumbing ─────────────────────────────────────────────────────────
@@ -337,6 +386,8 @@ var IPTVPlayer = /*#__PURE__*/function () {
   }, {
     key: "_resetVideo",
     value: function _resetVideo() {
+      this._stopStallWatch();
+      this._dropAttemptListeners();
       try {
         this.video.pause();
       } catch (_) {}
@@ -351,6 +402,95 @@ var IPTVPlayer = /*#__PURE__*/function () {
     key: "_alive",
     value: function _alive(gen, tok) {
       return gen === this._gen && tok === this._tok;
+    }
+
+    /* A one-shot listener for the current attempt. `{ once: true }` is only
+       understood from Chromium 55; before that (webOS 3 and 4) the options
+       object reads as `capture: true` and the listener is never removed — so
+       every channel change left four more listeners on the <video> for the
+       life of the page, and the old 'playing' handlers kept firing on every
+       later stall-and-resume. Tracked so a new attempt can drop the previous
+       attempt's leftovers too. */
+  }, {
+    key: "_once",
+    value: function _once(type, fn) {
+      var v = this.video;
+      var _wrapped = function wrapped(e) {
+        v.removeEventListener(type, _wrapped);
+        fn(e);
+      };
+      v.addEventListener(type, _wrapped);
+      (this._attemptListeners || (this._attemptListeners = [])).push([type, _wrapped]);
+      return _wrapped;
+    }
+  }, {
+    key: "_dropAttemptListeners",
+    value: function _dropAttemptListeners() {
+      var v = this.video;
+      (this._attemptListeners || []).forEach(function (p) {
+        v.removeEventListener(p[0], p[1]);
+      });
+      this._attemptListeners = [];
+    }
+
+    /* video.play(), on every engine.
+         • Before Chromium 50 (webOS 3) play() returns nothing, so the usual
+           `.play().catch(…)` threw "cannot read property 'catch' of undefined"
+           in the middle of starting a stream.
+         • A refusal used to be swallowed without a trace. The one that matters
+           is NotAllowedError — the browser's autoplay policy, which newer
+           webOS builds can enforce on a page with no user gesture yet (the VOD
+           player opens straight into playback). Muted playback is always
+           allowed, so start muted and give the sound back on the next button
+           press, rather than sitting on "Loading…" over a stream that would
+           play fine. */
+  }, {
+    key: "_play",
+    value: function _play(gen, tok) {
+      var self = this;
+      var p;
+      try {
+        p = this.video.play();
+      } catch (_) {
+        return;
+      }
+      if (!p || typeof p.then !== "function") return;
+      p.then(null, function (err) {
+        if (!self._alive(gen, tok)) return;
+        var name = err && err.name || "";
+        if (name === "NotAllowedError" && !self.video.muted) {
+          self._diag.push("autoplay refused → playing muted");
+          self.video.muted = true;
+          self._autoMuted = true;
+          self._play(gen, tok);
+          self._armUnmute();
+          self._flash("Press OK for sound", 5000);
+        } else if (name && name !== "AbortError") {
+          self._diag.push("play() refused: " + name);
+        }
+      });
+    }
+
+    /* The first button press after an autoplay refusal counts as the user
+       gesture the browser wanted, so the sound goes back on inside it. */
+  }, {
+    key: "_armUnmute",
+    value: function _armUnmute() {
+      if (this._unmuteArmed) return;
+      this._unmuteArmed = true;
+      var self = this;
+      var _restore = function restore() {
+        window.removeEventListener("keydown", _restore, true);
+        window.removeEventListener("click", _restore, true);
+        self._unmuteArmed = false;
+        if (!self._autoMuted) return;
+        self._autoMuted = false;
+        /* A secondary player (a Multiview tile) doesn't own its mute
+           state — the grid decides which single tile is audible. */
+        if (typeof self.onAutoplayUnblocked === "function") self.onAutoplayUnblocked();else self.video.muted = false;
+      };
+      window.addEventListener("keydown", _restore, true);
+      window.addEventListener("click", _restore, true);
     }
 
     // `url` may be a single URL or an array of candidate URLs (e.g. catch-up,
@@ -392,6 +532,9 @@ var IPTVPlayer = /*#__PURE__*/function () {
       this._diag = [];
       this._codecs = null;
       this._res = "";
+      this._stalls = 0;
+      this._stallEscalated = false; // native → HLS.js already tried for a freeze
+      this._stallFallback = -1; // attempt to return to if that didn't help
       this._attempts = this._buildAttempts(urls);
       this._attemptIdx = 0;
       this._runAttempt(gen);
@@ -467,8 +610,10 @@ var IPTVPlayer = /*#__PURE__*/function () {
     key: "_applyEnginePreference",
     value: function _applyEnginePreference(list) {
       // What actually worked here last time beats the global default, which is
-      // only a starting guess for content we've never played.
-      var want = _recalledEngine(this._contentKey) || _preferredEngine();
+      // only a starting guess for content we've never played. Last comes what
+      // this TV has taught us about live channels (see _liveEngineHint).
+      var isLive = String(this._contentKey || "").indexOf("ch:") === 0;
+      var want = _recalledEngine(this._contentKey) || _preferredEngine() || (isLive ? _liveEngineHint() : "");
       if (!want || list.length < 2) return list;
       var preferred = list.filter(function (a) {
         return a.kind === want;
@@ -490,6 +635,8 @@ var IPTVPlayer = /*#__PURE__*/function () {
         return;
       }
       var tok = this._tok;
+      this._stopStallWatch();
+      this._dropAttemptListeners();
       this._activeEngine = a.label;
       this._playingSince = 0; // set on 'playing'; drives mid-play recovery
       this._reattachExternalSubs();
@@ -508,10 +655,23 @@ var IPTVPlayer = /*#__PURE__*/function () {
     value: function _next(gen, reason) {
       if (gen !== this._gen) return;
       this._clearWatchdog();
+      this._stopStallWatch();
       if (reason) this._diag.push(reason);
       if (this._manual) return;
       this._tok++;
       this.destroyHls();
+      /* HLS.js was brought in to rescue a frozen native stream and couldn't
+         even start. Go back to the engine that WAS playing rather than on
+         down the tier list — a stream that plays with the odd freeze beats
+         an error banner. */
+      if (this._stallFallback >= 0 && !this._playingSince) {
+        var back = this._stallFallback;
+        this._stallFallback = -1;
+        this._diag.push("HLS.js didn't start — back to " + this._attempts[back].label);
+        this._attemptIdx = back;
+        this._runAttempt(gen);
+        return;
+      }
       if (this._playingSince && Date.now() - this._playingSince > 5000) {
         this._diag.push("reconnect " + this._activeEngine);
         this._msg("Reconnecting…");
@@ -532,6 +692,7 @@ var IPTVPlayer = /*#__PURE__*/function () {
     value: function cycleEngine() {
       if (!this._lastUrl || !this._attempts || this._attempts.length < 2) return;
       this._manual = true;
+      this._stallFallback = -1; // the user is choosing engines now
       var gen = ++this._gen;
       this._tok++;
       this._clearWatchdog();
@@ -542,9 +703,7 @@ var IPTVPlayer = /*#__PURE__*/function () {
       // start here next time. Written unconditionally — it costs nothing and
       // means switching the setting to that mode later picks up a choice the
       // user already made, rather than starting from nothing.
-      try {
-        localStorage.setItem(PLAYER_LAST_KEY, picked.kind);
-      } catch (_) {}
+      Store.setRaw(PLAYER_LAST_KEY, picked.kind);
       this._flash("Player: " + picked.label);
       this._msg("Loading…");
       this._resetVideo();
@@ -564,6 +723,78 @@ var IPTVPlayer = /*#__PURE__*/function () {
       }, 12000);
     }
 
+    /* Data has arrived, so this is not a dead URL — but loaded is not playing.
+       The watchdog used to be switched off at this point, which meant a stream
+       that delivered its first frame and then never started (a decoder that
+       refused it, an autoplay refusal, a 'playing' event the platform never
+       sent) sat on "Loading…" forever with nothing left to move it on. It is
+       re-armed with a longer allowance instead. If the picture turns out to be
+       moving after all, that counts as playing; otherwise the next tier is
+       tried exactly as for any other failure. */
+  }, {
+    key: "_armStarted",
+    value: function _armStarted(gen, tok) {
+      this._clearWatchdog();
+      if (this._manual) return;
+      var self = this,
+        v = this.video;
+      var t0 = v.currentTime || 0;
+      this._watchdog = setTimeout(function () {
+        if (!self._alive(gen, tok)) return;
+        /* Judged by the clock having moved, not by readyState: platform
+           pipelines don't all keep readyState current, and a stream that
+           is visibly running must never be torn down for a stale flag. */
+        if (!v.paused && (v.currentTime > t0 + 0.5 || v.readyState >= 3 && v.currentTime > 0)) {
+          self._onPlaying();
+          return;
+        }
+        self._next(gen, self._activeEngine + ": loaded but never started playing");
+      }, 20000);
+    }
+
+    /* Success signals for one attempt: the 'playing' event, or the clock
+       visibly moving. Some platform pipelines are sparing with 'playing' (it
+       can fire before the first frame, or not at all after a quick start), and
+       a stream that is plainly running must not be left under the "Loading…"
+       veil waiting for an event that already passed. */
+  }, {
+    key: "_watchStart",
+    value: function _watchStart(gen, tok) {
+      var self = this,
+        v = this.video;
+      var done = false,
+        lastT = -1;
+      var succeed = function succeed() {
+        if (done || !self._alive(gen, tok)) return;
+        done = true;
+        self._onPlaying();
+      };
+      this._once("playing", succeed);
+      var _onTime = function onTime() {
+        if (done || !self._alive(gen, tok)) {
+          v.removeEventListener("timeupdate", _onTime);
+          return;
+        }
+        if (v.paused || v.seeking || v.readyState < 2) {
+          lastT = -1;
+          return;
+        }
+        if (lastT >= 0 && v.currentTime > lastT + 0.1) {
+          v.removeEventListener("timeupdate", _onTime);
+          succeed();
+          return;
+        }
+        lastT = v.currentTime;
+      };
+      v.addEventListener("timeupdate", _onTime);
+      this._attemptListeners.push(["timeupdate", _onTime]);
+      this._once("loadeddata", function () {
+        if (!self._alive(gen, tok) || done) return;
+        self._armStarted(gen, tok);
+        if (v.paused) self._play(gen, tok); // the first play() may have run before there was anything to play
+      });
+    }
+
     // Shared success path: the moment a tier genuinely plays, bank it against
     // this content so the next play starts there instead of re-walking the
     // tiers. Recorded on 'playing' rather than on load, because loading proves
@@ -574,42 +805,134 @@ var IPTVPlayer = /*#__PURE__*/function () {
       this._clearWatchdog();
       this._hideMsg();
       this._playingSince = Date.now();
+      this._stallFallback = -1;
       var a = this._attempts && this._attempts[this._attemptIdx];
       if (a) _rememberEngine(this._contentKey, a.kind);
+      this._startStallWatch(this._gen, this._tok);
       if (typeof this.onPlaying === "function") this.onPlaying();
+    }
+
+    /* ── Live freeze detection ───────────────────────────────────────────────
+       Once a live channel is playing, check every second that it is still
+       moving: the clock advancing, or frames still being decoded. Paused,
+       seeking, ended and a hidden page don't count. Only judged once the clock
+       has been SEEN to move on this attempt — a pipeline whose currentTime
+       never updates would otherwise read as frozen from the first second and
+       be restarted every eight. VOD and catch-up are left alone: a pause in
+       buffering there is the network, and restarting would lose the position. */
+  }, {
+    key: "_startStallWatch",
+    value: function _startStallWatch(gen, tok) {
+      this._stopStallWatch();
+      if (String(this._contentKey || "").indexOf("ch:") !== 0) return;
+      var self = this,
+        v = this.video;
+      var a = this._attempts && this._attempts[this._attemptIdx];
+      var since = Date.now();
+      var lastT = v.currentTime,
+        lastF = this._decodedFrames(),
+        lastMove = since,
+        clockSeen = false;
+      this._stallTimer = setInterval(function () {
+        if (!self._alive(gen, tok)) {
+          self._stopStallWatch();
+          return;
+        }
+        var now = Date.now();
+        if (v.paused || v.ended || v.seeking || document.hidden) {
+          lastMove = now;
+          lastT = v.currentTime;
+          return;
+        }
+        var t = v.currentTime,
+          f = self._decodedFrames();
+        var clockMoved = Math.abs(t - lastT) > 0.05;
+        var framesMoved = f >= 0 && lastF >= 0 && f > lastF;
+        lastT = t;
+        lastF = f;
+        if (clockMoved) clockSeen = true;
+        if (clockMoved || framesMoved) {
+          lastMove = now;
+          /* HLS.js has now carried a channel the native player froze on
+             for a good while: on this TV, start live channels there. */
+          if (self._stallEscalated && !self._hintSaved && a && a.kind === "hls" && now - since > LIVE_HINT_AFTER_MS) {
+            self._hintSaved = true;
+            _rememberLiveEngine("hls");
+            _logPlaybackEvent("HLS.js ran " + Math.round(LIVE_HINT_AFTER_MS / 60000) + " min without freezing — live channels now start on HLS.js");
+          }
+          return;
+        }
+        if (clockSeen && now - lastMove >= LIVE_STALL_MS) {
+          self._stopStallWatch();
+          self._recoverStall(gen, now - lastMove);
+        }
+      }, 1000);
+    }
+  }, {
+    key: "_stopStallWatch",
+    value: function _stopStallWatch() {
+      if (this._stallTimer) {
+        clearInterval(this._stallTimer);
+        this._stallTimer = null;
+      }
+    }
+
+    /* A frozen live stream. The first freeze on the native player moves the
+       same URL to HLS.js, which re-fetches the live playlist itself instead of
+       leaving it to the TV's pipeline — the likeliest thing to have broken.
+       Anything else (HLS.js frozen too, the TS tier, a second freeze, manual
+       mode) restarts the same engine at the live edge: exactly what changing
+       channel and back was doing by hand, without the trip. */
+  }, {
+    key: "_recoverStall",
+    value: function _recoverStall(gen, stalledMs) {
+      if (gen !== this._gen) return;
+      var a = this._attempts && this._attempts[this._attemptIdx];
+      if (!a) return;
+      this._stalls = (this._stalls || 0) + 1;
+      this._clearWatchdog();
+      this._tok++;
+      this.destroyHls();
+      var target = this._attemptIdx;
+      if (!this._manual && a.kind === "native" && !this._stallEscalated) {
+        var idx = this._attempts.findIndex(function (x) {
+          return x.kind === "hls" && x.url === a.url;
+        });
+        if (idx >= 0) {
+          this._stallEscalated = true;
+          this._stallFallback = this._attemptIdx;
+          target = idx;
+        }
+      }
+      var action = target === this._attemptIdx ? "restarting " + a.label : "switching to " + this._attempts[target].label;
+      var note = a.label + " froze at " + Math.round(this.video.currentTime || 0) + "s (" + Math.round(stalledMs / 1000) + "s without progress) — " + action;
+      this._diag.push(note);
+      _logPlaybackEvent(note + (this._contentKey ? "  [" + this._contentKey + "]" : ""));
+      this._msg("Reconnecting…");
+      this._attemptIdx = target;
+      var self = this,
+        tok = this._tok;
+      setTimeout(function () {
+        if (gen === self._gen && tok === self._tok) self._runAttempt(gen);
+      }, 500);
     }
   }, {
     key: "_playNative",
     value: function _playNative(gen, tok, url) {
       if (!this._alive(gen, tok)) return;
       var self = this;
-      var onSuccess = function onSuccess() {
-        if (self._alive(gen, tok)) self._onPlaying();
-      };
-      var onData = function onData() {
-        if (self._alive(gen, tok)) self._clearWatchdog();
-      }; // data flowing → not a stall
       var onMeta = function onMeta() {
         if (self._alive(gen, tok) && self.video.videoWidth) self._res = self.video.videoWidth + "×" + self.video.videoHeight;
       };
       var onError = function onError() {
         if (self._alive(gen, tok)) self._next(gen, "Native: " + _mediaErrText(self.video.error));
       };
-      this.video.addEventListener("playing", onSuccess, {
-        once: true
-      });
-      this.video.addEventListener("loadeddata", onData, {
-        once: true
-      });
-      this.video.addEventListener("loadedmetadata", onMeta, {
-        once: true
-      });
-      this.video.addEventListener("error", onError, {
-        once: true
-      });
+      this._watchStart(gen, tok);
+      this._once("loadedmetadata", onMeta);
+      this._once("error", onError);
       this.video.src = url;
       this.video.load();
-      this.video.play().catch(function () {});
+      this._play(gen, tok);
       this._arm(gen, tok);
     }
   }, {
@@ -685,7 +1008,7 @@ var IPTVPlayer = /*#__PURE__*/function () {
             self.hls.currentLevel = 0;
           }
         } catch (_) {}
-        self.video.play().catch(function () {});
+        self._play(gen, tok);
       });
       this.hls.on(Hls.Events.ERROR, function (e, data) {
         if (!self._alive(gen, tok) || !data || !data.fatal) return;
@@ -693,16 +1016,7 @@ var IPTVPlayer = /*#__PURE__*/function () {
         if (data.reason) d += " (" + data.reason + ")";
         self._next(gen, "HLS: " + d);
       });
-      this.video.addEventListener("playing", function () {
-        if (self._alive(gen, tok)) self._onPlaying();
-      }, {
-        once: true
-      });
-      this.video.addEventListener("loadeddata", function () {
-        if (self._alive(gen, tok)) self._clearWatchdog();
-      }, {
-        once: true
-      });
+      this._watchStart(gen, tok);
       this._arm(gen, tok);
     }
 
@@ -979,9 +1293,7 @@ var IPTVPlayer = /*#__PURE__*/function () {
       if (!isFinite(seconds)) seconds = 0;
       seconds = Math.max(-30, Math.min(30, Math.round(seconds * 100) / 100));
       this._subDelay = seconds;
-      try {
-        localStorage.setItem("vod_sub_delay", String(seconds));
-      } catch (_) {}
+      Store.setRaw("vod_sub_delay", String(seconds));
       this._applyCueAdjustments();
       /* The ASS overlay owns its own clock, so the same delay has to be handed
          to it separately — the cue rewriting above only reaches text tracks,
@@ -1010,9 +1322,7 @@ var IPTVPlayer = /*#__PURE__*/function () {
     key: "setSubPosition",
     value: function setSubPosition(step) {
       this._subPos = Math.max(0, Math.min(4, step | 0));
-      try {
-        localStorage.setItem("vod_sub_pos", String(this._subPos));
-      } catch (_) {}
+      Store.setRaw("vod_sub_pos", String(this._subPos));
       this._applyCueAdjustments();
       this._startCueWatch();
       return this._subPos;
@@ -1130,9 +1440,7 @@ var IPTVPlayer = /*#__PURE__*/function () {
         this.video.playbackRate = rate;
       } catch (_) {}
       var applied = this.video.playbackRate || 1;
-      try {
-        localStorage.setItem("vod_speed", String(applied));
-      } catch (_) {}
+      Store.setRaw("vod_speed", String(applied));
       return applied;
     }
   }, {
@@ -1169,9 +1477,7 @@ var IPTVPlayer = /*#__PURE__*/function () {
       var v = this.video;
       v.classList.remove("cue-shadow", "cue-box", "cue-plain");
       v.classList.add("cue-" + style);
-      try {
-        localStorage.setItem("vod_sub_style", style);
-      } catch (_) {}
+      Store.setRaw("vod_sub_style", style);
       return style;
     }
   }, {
@@ -1193,9 +1499,7 @@ var IPTVPlayer = /*#__PURE__*/function () {
       var v = this.video;
       v.classList.remove("cue-white", "cue-yellow", "cue-cyan");
       v.classList.add("cue-" + colour);
-      try {
-        localStorage.setItem("vod_sub_colour", colour);
-      } catch (_) {}
+      Store.setRaw("vod_sub_colour", colour);
       return colour;
     }
   }, {
@@ -1217,9 +1521,7 @@ var IPTVPlayer = /*#__PURE__*/function () {
       v.classList.remove("subs-md", "subs-lg", "subs-xl");
       v.classList.add("subs-" + size);
       this._subSize = size;
-      try {
-        localStorage.setItem("vod_subs_size", size);
-      } catch (_) {}
+      Store.setRaw("vod_subs_size", size);
     }
     // External subtitle files (from the Xtream panel, later OpenSubtitles).
     // Each is fetched once, converted to VTT and kept as a blob so it survives
@@ -1284,7 +1586,7 @@ var IPTVPlayer = /*#__PURE__*/function () {
           var entry = {
             label: label,
             lang: lang,
-            blobUrl: URL.createObjectURL(new Blob([vtt], {
+            blobUrl: _ObjectURL.createObjectURL(new Blob([vtt], {
               type: "text/vtt"
             }))
           };
@@ -1372,42 +1674,46 @@ var IPTVPlayer = /*#__PURE__*/function () {
     key: "tryLowestQuality",
     value: function tryLowestQuality() {
       if (!this._urls) return;
+      /* play() resets the low-quality flag for "new" content and reads the
+         content key from its options — so the key is passed back in, or the
+         engine memory for this channel was lost on every YELLOW press. */
+      var key = this._contentKey;
+      this.play(this._urls, {
+        key: key
+      });
       this._lowQuality = true;
-      this.play(this._urls);
       this._flash("Lowest quality");
     }
+
+    /* hls.js is ~400 KB and only needed when a stream reaches the HLS tier, so
+       it loads on first use. One load for the whole page: the in-flight state
+       used to live on each player, so Multiview's four tiles could each append
+       their own copy of the script at the same moment. */
   }, {
     key: "_loadHls",
     value: function _loadHls(callback) {
-      var _this = this;
       if (typeof Hls !== "undefined") {
         callback();
         return;
       }
-      if (this._hlsLoading) {
-        this._hlsCallbacks.push(callback);
-        return;
-      }
-      this._hlsLoading = true;
-      this._hlsCallbacks = [callback];
+      var q = IPTVPlayer._hlsQueue || (IPTVPlayer._hlsQueue = []);
+      q.push(callback);
+      if (q.length > 1) return;
       var s = document.createElement("script");
-      s.src = "../assets/hls.min.js";
-      s.onload = function () {
-        _this._hlsLoading = false;
-        _this._hlsCallbacks.forEach(function (fn) {
-          return fn();
+      s.src = Nav.root + "assets/hls.min.js";
+      var flush = function flush() {
+        var fns = IPTVPlayer._hlsQueue || [];
+        IPTVPlayer._hlsQueue = null;
+        fns.forEach(function (fn) {
+          fn();
         });
-        _this._hlsCallbacks = [];
       };
-      s.onerror = function () {
-        _this._hlsLoading = false;
-        _this._hlsCallbacks.forEach(function (fn) {
-          return fn();
-        });
-        _this._hlsCallbacks = [];
-      };
+      s.onload = flush;
+      s.onerror = flush;
       document.head.appendChild(s);
     }
   }]);
 }();
-var player = new IPTVPlayer();
+/* No instance here: Live TV makes its own (livetv/state.js) and the film player
+   one per film (js/player-vod.js). As screens of one page (js/shell.js) they
+   share this file, which runs once, for whichever opens first. */

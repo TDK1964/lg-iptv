@@ -198,6 +198,32 @@ window.Dom = function () {
     return k === KEY.LEFT || k === KEY.RIGHT || k === KEY.UP || k === KEY.DOWN || k === KEY.ENTER;
   }
 
+  /* Leave the app (BACK on the home screen). With disableBackHistoryAPI set
+     in appinfo.json the platform no longer handles BACK itself, so the app
+     has to ask. `webOS.platformBack()` is what LG documents, but `webOS` only
+     exists when their webOSTV.js library is loaded — and this app doesn't
+     load it — so that call alone threw and BACK did nothing. PalmSystem is
+     the platform object webOSTV.js itself wraps, present on every version. */
+  function exitApp() {
+    try {
+      // The documented call, if webOSTV.js is ever loaded; guarded, so fine here.
+      // eslint-disable-next-line no-restricted-syntax
+      if (typeof webOS !== 'undefined' && webOS.platformBack) {
+        webOS.platformBack();
+        return;
+      }
+    } catch (e) {}
+    try {
+      if (typeof PalmSystem !== 'undefined' && PalmSystem.platformBack) {
+        PalmSystem.platformBack();
+        return;
+      }
+    } catch (e) {}
+    try {
+      window.close();
+    } catch (e) {}
+  }
+
   /* True when an on-screen keyboard is open over a text field, which means
      the D-pad belongs to the field and not to the page. */
   function typing() {
@@ -206,12 +232,54 @@ window.Dom = function () {
     var t = a.tagName;
     return t === 'INPUT' || t === 'TEXTAREA';
   }
+
+  /* Clock and date labels. toLocaleTimeString/toLocaleDateString with
+     options build a new Intl.DateTimeFormat on every call, and the guide
+     asks for two per programme block — a quarter of a second of each Live TV
+     load at TV speed. Each format is built once, on first use. Without Intl
+     (the WebKit of webOS 1/2), or for an invalid time, the plain call stays:
+     it ignores the options there and says "Invalid Date" here, as before,
+     where Intl's format() would throw. */
+  var formats = {};
+  function formatter(key, opts) {
+    if (!formats.hasOwnProperty(key)) {
+      var f = null;
+      try {
+        if (typeof Intl !== 'undefined' && Intl.DateTimeFormat) f = new Intl.DateTimeFormat([], opts);
+      } catch (e) {
+        f = null;
+      }
+      formats[key] = f;
+    }
+    return formats[key];
+  }
+  var TIME = {
+    hour: '2-digit',
+    minute: '2-digit'
+  };
+  var DAY = {
+    weekday: 'short',
+    day: 'numeric',
+    month: 'short'
+  };
+  /* "14:05", in the TV's own 12/24-hour style. */
+  function time(ms) {
+    var f = formatter('time', TIME);
+    return f && isFinite(ms) ? f.format(ms) : new Date(ms).toLocaleTimeString([], TIME);
+  }
+  /* "Sat 19 Dec". */
+  function day(ms) {
+    var f = formatter('day', DAY);
+    return f && isFinite(ms) ? f.format(ms) : new Date(ms).toLocaleDateString([], DAY);
+  }
   return {
     $: $,
     $$: $$,
     byId: byId,
     el: el,
     escHtml: escHtml,
+    time: time,
+    day: day,
     clear: clear,
     show: show,
     RING: RING,
@@ -224,6 +292,7 @@ window.Dom = function () {
     keyCode: keyCode,
     isBack: isBack,
     isNav: isNav,
-    typing: typing
+    typing: typing,
+    exitApp: exitApp
   };
 }();

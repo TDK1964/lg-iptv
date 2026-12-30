@@ -10,3 +10,10 @@ output/
 # Local-only dev cruft (never part of a webOS app)
 .venv/
 .claude/
+
+# Test output
+test-results/
+playwright-report/
+
+# Source maps for the bundles (tools/build-bundles.js); rebuilt on demand
+dist/maps/

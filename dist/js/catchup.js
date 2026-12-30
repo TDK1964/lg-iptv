@@ -44,9 +44,7 @@
     }
   }
   function save(key, v) {
-    try {
-      localStorage.setItem(key, JSON.stringify(v));
-    } catch (e) {}
+    Store.set(key, v);
   }
   function clamp(n, lo, hi) {
     return Math.max(lo, Math.min(hi, n));
@@ -63,10 +61,7 @@
     return typeof xtreamDecodeEPG === 'function' ? xtreamDecodeEPG(s) : s || '';
   }
   function fmtTime(ms) {
-    return new Date(ms).toLocaleTimeString([], {
-      hour: '2-digit',
-      minute: '2-digit'
-    });
+    return Dom.time(ms);
   }
   function dayKey(ms) {
     var d = new Date(ms);
@@ -77,11 +72,7 @@
       now = Date.now();
     if (k === dayKey(now)) return 'Today';
     if (k === dayKey(now - 86400000)) return 'Yesterday';
-    return new Date(ms).toLocaleDateString([], {
-      weekday: 'short',
-      day: 'numeric',
-      month: 'short'
-    });
+    return Dom.day(ms);
   }
   function whenLabel(e) {
     return dayLabel(epgStart(e)) + ' · ' + fmtTime(epgStart(e));
@@ -198,10 +189,18 @@
     });
   }
   function loadChannels() {
-    var chKey = 'cu_channels_' + Config.base(cfg);
-    var catKey = 'cu_cats_' + Config.base(cfg);
-    var cachedCh = Store.cacheGet(chKey),
-      cachedCat = Store.cacheGet(catKey);
+    /* Keyed by account (host + username), not by the server URL alone:
+       two lines on one provider share a host but not a channel package,
+       and the second saw the first one's catch-up list. */
+    var chKey = 'cu_channels_' + Config.scope(cfg);
+    var catKey = 'cu_cats_' + Config.scope(cfg);
+    Store.removeByPrefix('cu_channels_http'); // the old URL-keyed entries
+    Store.removeByPrefix('cu_cats_http');
+    /* A saved list is shown straight away, however old (up to the week
+       Store keeps lists), and replaced when the refresh below lands. */
+    var saved = Store.cacheEntry(chKey, Store.LIST_KEEP_MS);
+    var cachedCh = saved && saved.data,
+      cachedCat = Store.cacheGet(catKey, Store.LIST_KEEP_MS);
     if (cachedCh && cachedCh.length) {
       allChannels = cachedCh;
       catName = {};
@@ -214,23 +213,20 @@
     } else {
       setStatus('Loading channels…');
     }
+    /* Saved minutes ago: not downloaded again. The refresh fetches the
+       provider's whole channel list — every channel, to find the few with
+       an archive — and it used to run each time Catch-up opened. */
+    if (cachedCh && cachedCh.length && Date.now() - saved.ts < Store.LIST_FRESH_MS) return;
     Promise.all([xtreamGetCategories(cfg).catch(function () {
       return [];
     }), xtreamGetLiveChannels(cfg)]).then(function (res) {
       var cats = res[0] || [],
         list = res[1] || [];
       var arch = [];
+      /* xtreamGetLiveChannels has already shaped these with
+         Models.channel, which keeps the archive fields. */
       for (var i = 0; i < list.length; i++) {
-        var ch = list[i];
-        if (Number(ch.tv_archive) === 1) {
-          arch.push({
-            stream_id: ch.stream_id,
-            name: ch.name || 'Unknown',
-            stream_icon: ch.stream_icon || '',
-            tv_archive_duration: ch.tv_archive_duration || 0,
-            category_id: String(ch.category_id == null ? '' : ch.category_id)
-          });
-        }
+        if (list[i].tv_archive === 1) arch.push(list[i]);
       }
       // A failed/empty refresh must not clobber a good cached list (the
       // fetch helpers return [] on network errors, not just empty data).
@@ -239,6 +235,13 @@
           setStatus('No catch-up channels');
           if (mainMode === 'cw' && !pins.length) showPlaceholder('Your provider doesn’t offer catch-up on any channel.');
         }
+        return;
+      }
+      /* Nearly always the list on screen: then only its age restarts. */
+      if (JSON.stringify(arch) === JSON.stringify(allChannels) && (!cats.length || JSON.stringify(cats) === JSON.stringify(cachedCat || []))) {
+        Store.cacheTouch(chKey);
+        if (cats.length) Store.cacheTouch(catKey);
+        setStatus(arch.length + ' channels');
         return;
       }
       if (cats.length) {
@@ -713,24 +716,19 @@
     var durMin = Math.max(1, Math.round((en - s) / 60000));
     var urls = xtreamBuildTimeshiftURLs(cfg, streamId, new Date(s), durMin);
     var title = (chName || '') + ' · ' + (decode(e.title) || '');
-    /* Same one-shot pairing the VOD path uses — see player-vod.js. */
-    var token = Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
-    try {
-      localStorage.setItem('iptv_play_url', urls[0]);
-      localStorage.setItem('iptv_play_title', title);
-      localStorage.setItem('iptv_play_meta', JSON.stringify({
-        url: urls[0],
-        token: token,
-        urls: urls,
-        type: 'catchup',
-        name: title,
-        icon: chIcon || '',
-        /* The OSD title is "Channel · Programme", which matches nothing
-           on OpenSubtitles. Search for the programme alone. */
-        search_name: decode(e.title) || ''
-      }));
-    } catch (err) {}
-    window.location.href = '../pages/player.html?t=' + encodeURIComponent(token) + '&url=' + encodeURIComponent(urls[0]) + '&title=' + encodeURIComponent(title);
+    /* The same handover VOD writes (Models). `urls` carries every
+       timeshift endpoint so the player can fall back between them;
+       `search_name` is the programme alone, since "Channel · Programme"
+       matches nothing on OpenSubtitles. */
+    var handover = Models.handover({
+      url: urls[0],
+      urls: urls,
+      type: 'catchup',
+      name: title,
+      icon: chIcon,
+      search_name: decode(e.title)
+    });
+    Nav.go(Models.storeHandover(handover, '../pages/player.html'));
   }
 
   /* ── D-pad navigation ────────────────────────────────────────────── */
@@ -755,7 +753,11 @@
     progSub = 'play'; // progSub: 'play' | 'pin'
   var pendingMainFocus = false; // jump into the archive once it finishes loading
 
+  /* Hidden behind another screen of index.html (js/shell.js), Catch-up leaves
+     the document's rings alone: they are that screen's. Its own it repaints
+     when it is shown again (Nav.onEnter below). */
   function clearRings() {
+    if (!Nav.active('catchup')) return;
     document.querySelectorAll('.tv-focus-visible').forEach(function (el) {
       el.classList.remove('tv-focus-visible');
     });
@@ -1015,7 +1017,9 @@
     }
   }
   window.addEventListener('keydown', function (e) {
-    var kc = e.keyCode || e.which;
+    if (!Nav.active('catchup')) return; // another screen of index.html is in front
+    var kc = Dom.keyCode(e); // also maps remotes that send only a named key
+
     if (document.activeElement === elSearch) {
       if (kc === KEY.DOWN) {
         e.preventDefault();
@@ -1054,7 +1058,7 @@
     tvGoBack('../index.html');
   });
   document.getElementById('cu-settings-btn').addEventListener('click', function () {
-    window.location.href = '../pages/settings.html';
+    Nav.go('../pages/settings.html');
   });
   var _searchTimer = null;
   elSearch.addEventListener('input', function () {
@@ -1068,12 +1072,22 @@
   if (typeof window.tvGoBack !== 'function') {
     window.tvGoBack = function (backUrl) {
       if (backUrl) {
-        window.location.href = backUrl;
-      } else if (typeof webOS !== 'undefined' && webOS.platformBack) {
-        webOS.platformBack();
+        Nav.go(backUrl);
+      } else {
+        Dom.exitApp();
       }
     };
   }
+
+  /* Back from another screen of index.html (js/shell.js), which may have
+     cleared this screen's rings. A search box left focused was blurred on
+     the way out, so that zone resumes at the channel list. */
+  Nav.onEnter('catchup', function () {
+    _navigating = false; // back from the player, a screen of the same page
+    if (zone === 'main') {
+      if (mainMode === 'cw') paintCw();else paintArchive();
+    } else focusSidebar();
+  });
 
   /* ── Boot ────────────────────────────────────────────────────────── */
   if (typeof webOSSystem !== 'undefined' && typeof webOSSystem.notifyAppLoaded === 'function') {

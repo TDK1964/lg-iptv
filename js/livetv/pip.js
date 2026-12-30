@@ -40,7 +40,7 @@ function setupPip() {
             </div>
             <div id="fs-osd-bar-wrap"><div id="fs-osd-bar-fill"></div></div>
         </div>`;
-    document.getElementById("pip-wrap").appendChild(osd);
+    LIVE_WRAP.appendChild(osd);
 }
 
 // Fullscreen — ONE implementation for every webOS version: a pure-CSS overlay.
@@ -165,8 +165,8 @@ function showOSD() {
 
     if (listings && listings.length) {
         const { cur, next } = _findNowNext(listings);
-        if (cur)  { nowTitle  = xtreamDecodeEPG(cur.title);  nowTime  = formatTimeRange(cur);  progress = calcProgress(cur); }
-        if (next) { nextTitle = xtreamDecodeEPG(next.title); nextTime = formatTimeRange(next); }
+        if (cur)  { nowTitle  = epgTitle(cur);  nowTime  = formatTimeRange(cur);  progress = calcProgress(cur); }
+        if (next) { nextTitle = epgTitle(next); nextTime = formatTimeRange(next); }
     }
 
     document.getElementById("fs-osd-now-title").textContent  = nowTitle  || "—";

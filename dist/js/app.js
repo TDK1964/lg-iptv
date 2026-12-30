@@ -34,8 +34,10 @@ function _asyncToGenerator(n) { return function () { var t = this, e = arguments
 
 // ── Source type ───────────────────────────────────────────────────────────────
 
+/* From the active profile — see Config.sourceType() for why not from the
+   separate iptv_source_type key. */
 function getSourceType() {
-  return load("iptv_source_type", "xtream");
+  return Config.sourceType();
 }
 function initApp() {
   return _initApp.apply(this, arguments);
@@ -74,9 +76,14 @@ function _initApp() {
 function _initAppM3U(_x) {
   return _initAppM3U2.apply(this, arguments);
 }
+/* Behind a saved playlist. Not one downloaded minutes ago — by a launch just
+   before or, with Screens set to "load each time", the last visit to this
+   page: a playlist is often several MB, and downloading and parsing it again
+   competes with the user's first key presses. An empty or failed refresh
+   keeps the saved list on screen. */
 function _initAppM3U2() {
   _initAppM3U2 = _asyncToGenerator(/*#__PURE__*/_regenerator().m(function _callee2(setStatus) {
-    var m3uCfg, cached, _yield$m3uGetChannels, channels, categories, _t, _t2;
+    var m3uCfg, url, cached, fresh, parsed, _t, _t2;
     return _regenerator().w(function (_context2) {
       while (1) switch (_context2.p = _context2.n) {
         case 0:
@@ -93,66 +100,88 @@ function _initAppM3U2() {
           setStatus("ERR: " + _t.message, true);
           return _context2.a(2);
         case 3:
-          // Try disk cache first
-          cached = m3uLoadCache();
+          /* A saved playlist is shown straight away, however old (up to the week
+             Store keeps lists), and refreshed behind it once Live TV is in front. */
+          url = m3uCfg.playlist_url;
+          cached = m3uLoadCache(url);
           if (!cached) {
             _context2.n = 4;
             break;
           }
           allChannels = cached.channels;
-          setStatus("".concat(allChannels.length, " channels (cached)"));
-          _bootUI(cached.categories);
-          // Refresh in background
-          m3uFetchPlaylist(m3uCfg.playlist_url).then(function (_ref) {
-            var channels = _ref.channels,
-              categories = _ref.categories;
-            allChannels = channels;
-            setStatus("".concat(allChannels.length, " channels"));
-            m3uSaveCache(channels, categories);
-            renderCategories(categories);
-            applyFilters();
-          }).catch(function () {});
+          fresh = Date.now() - cached.ts < CHANNELS_FRESH_MS;
+          setStatus("".concat(allChannels.length, " channels").concat(fresh ? "" : " (cached)"));
+          _bootUI(cached.categories, cached.epgUrl);
+          if (!fresh) Nav.whenShown("livetv", function () {
+            return _refreshPlaylist(setStatus, url, cached.ts);
+          });
           return _context2.a(2);
         case 4:
-          _context2.p = 4;
-          setStatus("Loading playlist…");
           _context2.n = 5;
-          return m3uGetChannelsAndCategories(m3uCfg);
+          return _untilShown();
         case 5:
-          _yield$m3uGetChannels = _context2.v;
-          channels = _yield$m3uGetChannels.channels;
-          categories = _yield$m3uGetChannels.categories;
-          if (channels.length) {
-            _context2.n = 6;
+          _context2.p = 5;
+          setStatus("Loading playlist…");
+          _context2.n = 6;
+          return m3uGetChannelsAndCategories(m3uCfg);
+        case 6:
+          parsed = _context2.v;
+          if (parsed.channels.length) {
+            _context2.n = 7;
             break;
           }
           setStatus("ERR: 0 channels in playlist", true);
           return _context2.a(2);
-        case 6:
-          allChannels = channels;
-          setStatus("".concat(allChannels.length, " channels"));
-          m3uSaveCache(channels, categories);
-          _bootUI(categories);
-          _context2.n = 8;
-          break;
         case 7:
-          _context2.p = 7;
+          allChannels = parsed.channels;
+          setStatus("".concat(allChannels.length, " channels"));
+          m3uSaveCache(url, parsed);
+          _bootUI(parsed.categories, parsed.epgUrl);
+          _context2.n = 9;
+          break;
+        case 8:
+          _context2.p = 8;
           _t2 = _context2.v;
           setStatus("ERR: " + _t2.message, true);
-        case 8:
+        case 9:
           return _context2.a(2);
       }
-    }, _callee2, null, [[4, 7], [0, 2]]);
+    }, _callee2, null, [[5, 8], [0, 2]]);
   }));
   return _initAppM3U2.apply(this, arguments);
 }
+function _refreshPlaylist(setStatus, url, savedAt) {
+  m3uFetchPlaylist(url).then(function (parsed) {
+    if (!parsed.channels.length) return;
+    allChannels = parsed.channels;
+    setStatus("".concat(allChannels.length, " channels"));
+    m3uSaveCache(url, parsed);
+    renderCategories(parsed.categories);
+    updateSidebarActive();
+    _keepScrollOnApply = true; // a refresh must not throw the user back to row 1
+    applyFilters();
+  }).catch(function () {
+    if (Date.now() - savedAt > CACHE_TTL_MS) {
+      setStatus("".concat(allChannels.length, " channels (saved) \u2014 couldn't refresh the playlist"), true);
+    }
+  });
+}
+
+/* Until Live TV is in front: nothing is downloaded for a screen loaded in
+   the background from Home (js/shell.js) that the user hasn't opened yet. */
+function _untilShown() {
+  return new Promise(function (resolve) {
+    return Nav.whenShown("livetv", resolve);
+  });
+}
+var _liveCategories = [];
 function _initAppXtream(_x2) {
   return _initAppXtream2.apply(this, arguments);
 }
 function _initAppXtream2() {
   _initAppXtream2 = _asyncToGenerator(/*#__PURE__*/_regenerator().m(function _callee3(setStatus) {
     var _cfg;
-    var cachedCh, cachedCat, categories, login, _yield$Promise$all, _yield$Promise$all2, channels, cats, _t3, _t4, _t5;
+    var cached, prefetch, got, login, _yield$Promise$all, _yield$Promise$all2, channels, cats, _t3, _t4, _t5;
     return _regenerator().w(function (_context3) {
       while (1) switch (_context3.p = _context3.n) {
         case 0:
@@ -176,114 +205,243 @@ function _initAppXtream2() {
           }
           setStatus("No server configured — redirecting to Settings…", false);
           setTimeout(function () {
-            window.location.href = "../pages/settings.html";
+            if (Nav.active("livetv")) Nav.go("../pages/settings.html");
           }, 1800);
           return _context3.a(2);
         case 5:
-          cachedCh = loadChannelCache();
-          cachedCat = loadCatCache();
-          categories = cachedCat || [];
-          if (!cachedCh) {
+          /* A saved list is shown straight away, however old (up to the week Store
+             keeps lists), and refreshed behind it once Live TV is in front — not
+             while it loads in the background from Home. */
+          cached = loadChannelCache();
+          _liveCategories = loadCatCache() || [];
+          if (!cached) {
             _context3.n = 6;
             break;
           }
-          allChannels = cachedCh;
-          setStatus("".concat(allChannels.length, " channels (cached)"));
-          _bootUI(categories);
-
-          /* Background refresh. Both guards on `.length` are load-bearing:
-             xtreamGet* swallow their errors and return [], so a failed refresh
-             arrives as an empty array rather than a rejection. Without the guard
-             the category list was wiped from the screen AND written back to the
-             cache as empty on every launch where the panel was briefly
-             unreachable — leaving the sidebar with no categories until a later
-             launch happened to succeed. */
-          xtreamGetLiveChannels(cfg).then(function (fresh) {
-            if (!fresh.length) return;
-            allChannels = fresh;
-            setStatus("".concat(allChannels.length, " channels"));
-            saveChannelCache(fresh, categories);
-            applyFilters();
-          }).catch(function () {});
-          xtreamGetCategories(cfg).then(function (freshCat) {
-            if (!freshCat.length) return;
-            categories = freshCat;
-            saveChannelCache(allChannels, freshCat);
-            renderCategories(freshCat);
-            updateSidebarActive();
-          }).catch(function () {});
+          _bootFromSaved(setStatus, cached);
+          Nav.whenShown("livetv", function () {
+            return _refreshChannels(setStatus, cached.ts);
+          });
           return _context3.a(2);
         case 6:
-          setStatus("Logging in…");
-          _context3.p = 7;
+          _context3.n = 7;
+          return _untilShown();
+        case 7:
+          prefetch = window.Prewarm && Prewarm.pending();
+          if (!prefetch) {
+            _context3.n = 8;
+            break;
+          }
+          setStatus("Loading channels…");
           _context3.n = 8;
-          return xtreamLogin(cfg);
+          return prefetch;
         case 8:
+          got = loadChannelCache();
+          if (!got) {
+            _context3.n = 9;
+            break;
+          }
+          _liveCategories = loadCatCache() || [];
+          _bootFromSaved(setStatus, got);
+          return _context3.a(2);
+        case 9:
+          setStatus("Logging in…");
+          _context3.p = 10;
+          _context3.n = 11;
+          return xtreamLogin(cfg);
+        case 11:
           login = _context3.v;
           if (!(login && login.authFailed)) {
-            _context3.n = 9;
+            _context3.n = 12;
             break;
           }
           setStatus("ERR: " + login.message, true);
           return _context3.a(2);
-        case 9:
+        case 12:
           if (login) {
-            _context3.n = 10;
+            _context3.n = 13;
             break;
           }
           setStatus("ERR: Could not reach any server for this profile", true);
           return _context3.a(2);
-        case 10:
+        case 13:
           // Update cfg with the resolved server_url (the URL that actually worked)
           cfg = login.cfg;
-          _context3.n = 12;
+          _context3.n = 15;
           break;
-        case 11:
-          _context3.p = 11;
+        case 14:
+          _context3.p = 14;
           _t4 = _context3.v;
           setStatus("ERR: " + _t4.message, true);
           return _context3.a(2);
-        case 12:
-          _context3.p = 12;
+        case 15:
+          _context3.p = 15;
           setStatus("Fetching channels…");
-          _context3.n = 13;
+          _context3.n = 16;
           return Promise.all([xtreamGetLiveChannels(cfg), xtreamGetCategories(cfg)]);
-        case 13:
+        case 16:
           _yield$Promise$all = _context3.v;
           _yield$Promise$all2 = _slicedToArray(_yield$Promise$all, 2);
           channels = _yield$Promise$all2[0];
           cats = _yield$Promise$all2[1];
           if (channels.length) {
-            _context3.n = 14;
+            _context3.n = 17;
             break;
           }
           setStatus("ERR: 0 channels returned", true);
           return _context3.a(2);
-        case 14:
+        case 17:
           allChannels = channels;
-          categories = cats;
+          _liveCategories = cats;
           setStatus("".concat(allChannels.length, " channels"));
-          saveChannelCache(channels, categories);
-          _bootUI(categories);
-          _context3.n = 16;
+          saveChannelCache(channels, _liveCategories);
+          _bootUI(_liveCategories);
+          _context3.n = 19;
           break;
-        case 15:
-          _context3.p = 15;
+        case 18:
+          _context3.p = 18;
           _t5 = _context3.v;
           setStatus("ERR: " + _t5.message, true);
-        case 16:
+        case 19:
           return _context3.a(2);
       }
-    }, _callee3, null, [[12, 15], [7, 11], [1, 3]]);
+    }, _callee3, null, [[15, 18], [10, 14], [1, 3]]);
   }));
   return _initAppXtream2.apply(this, arguments);
 }
-function _bootUI(categories) {
+function _bootFromSaved(setStatus, saved) {
+  allChannels = saved.data;
+  var fresh = Date.now() - saved.ts < CHANNELS_FRESH_MS;
+  setStatus("".concat(allChannels.length, " channels").concat(fresh ? "" : " (cached)"));
+  _bootUI(_liveCategories);
+}
+
+/* Behind a saved list: the one Home's prefetch has saved meanwhile, if newer,
+   or a download of our own when the list on screen is more than a few minutes
+   old. A list older than they used to be kept (CACHE_TTL_MS) has its login
+   checked first, as a first download does, so an expired line or a dead
+   server still says so rather than leaving a list that won't play. */
+function _refreshChannels(_x3, _x4) {
+  return _refreshChannels2.apply(this, arguments);
+}
+/* A refreshed list. Nearly always the one already on screen: then it only
+   needs its age reset — saving it again serialised the whole list, and
+   drawing it again rebuilt the rows, 300 ms of main thread on a 5000-channel
+   panel with the CPU at TV speed. */
+function _refreshChannels2() {
+  _refreshChannels2 = _asyncToGenerator(/*#__PURE__*/_regenerator().m(function _callee4(setStatus, savedAt) {
+    var prefetch, saved, cats, age, login, _t6;
+    return _regenerator().w(function (_context4) {
+      while (1) switch (_context4.p = _context4.n) {
+        case 0:
+          prefetch = window.Prewarm && Prewarm.pending();
+          if (!prefetch) {
+            _context4.n = 1;
+            break;
+          }
+          _context4.n = 1;
+          return prefetch;
+        case 1:
+          if (!(Store.cacheTs(CHANNEL_CACHE_KEY) > savedAt)) {
+            _context4.n = 2;
+            break;
+          }
+          saved = loadChannelCache();
+          if (saved) _applyChannels(setStatus, saved.data, false);
+          cats = loadCatCache();
+          if (cats) _applyCategories(cats, false);
+          return _context4.a(2);
+        case 2:
+          age = Date.now() - savedAt;
+          if (!(age < CHANNELS_FRESH_MS)) {
+            _context4.n = 3;
+            break;
+          }
+          return _context4.a(2);
+        case 3:
+          if (!(age > CACHE_TTL_MS)) {
+            _context4.n = 10;
+            break;
+          }
+          login = null;
+          _context4.p = 4;
+          _context4.n = 5;
+          return xtreamLogin(cfg);
+        case 5:
+          login = _context4.v;
+          _context4.n = 7;
+          break;
+        case 6:
+          _context4.p = 6;
+          _t6 = _context4.v;
+        case 7:
+          if (!(login && login.authFailed)) {
+            _context4.n = 8;
+            break;
+          }
+          setStatus("ERR: ".concat(login.message, " Showing the saved list."), true);
+          return _context4.a(2);
+        case 8:
+          if (login) {
+            _context4.n = 9;
+            break;
+          }
+          setStatus("".concat(allChannels.length, " channels (saved) \u2014 couldn't reach the server"), true);
+          return _context4.a(2);
+        case 9:
+          cfg = login.cfg;
+        case 10:
+          /* Both guards on `.length` are load-bearing: xtreamGet* swallow their
+             errors and return [], so a failed refresh arrives as an empty array
+             rather than a rejection. Without the guard the category list was wiped
+             from the screen AND written back to the cache as empty on every launch
+             where the panel was briefly unreachable. */
+          xtreamGetLiveChannels(cfg).then(function (fresh) {
+            if (fresh.length) _applyChannels(setStatus, fresh, true);
+          }).catch(function () {});
+          xtreamGetCategories(cfg).then(function (fresh) {
+            if (fresh.length) _applyCategories(fresh, true);
+          }).catch(function () {});
+        case 11:
+          return _context4.a(2);
+      }
+    }, _callee4, null, [[4, 6]]);
+  }));
+  return _refreshChannels2.apply(this, arguments);
+}
+function _applyChannels(setStatus, fresh, save) {
+  setStatus("".concat(fresh.length, " channels"));
+  if (Models.sameChannels(allChannels, fresh)) {
+    if (save) Store.cacheTouch(CHANNEL_CACHE_KEY);
+    return;
+  }
+  allChannels = fresh;
+  if (save) saveChannelCache(fresh, _liveCategories);
+  if (xmltvCache && xmltvCache.programmes) mergeXMLTVIntoEpgCache();
+  _keepScrollOnApply = true; // a refresh must not throw the user back to row 1
+  applyFilters();
+}
+function _applyCategories(fresh, save) {
+  var sig = function sig(list) {
+    return list.map(function (c) {
+      return c.category_id + ":" + c.category_name;
+    }).join("|");
+  };
+  var changed = sig(fresh) !== sig(_liveCategories);
+  _liveCategories = fresh;
+  /* Only the category list is new here, so only it is written: this used
+     to re-save the entire channel list as well. */
+  if (save) Store.cacheSet(CAT_CACHE_KEY, fresh);
+  if (!changed) return; // identical: leave the sidebar (and the focus ring in it) alone
+  renderCategories(fresh);
+  updateSidebarActive();
+  if (tvFocusZone === "sidebar-cats") tvFocusSidebarItem(tvSidebarIndex);
+}
+function _bootUI(categories, playlistEpgUrl) {
   renderCategories(categories);
   setupSearch();
   setupPip();
   setupTimelineNav();
-  if (xmltvCache && xmltvCache.programmes) mergeXMLTVIntoEpgCache();
   activeCategory = Favourites.isEmpty() ? "all" : "favs";
   activeFavGroup = "all";
   if (activeCategory === "favs") {
@@ -292,21 +450,33 @@ function _bootUI(categories) {
   }
   renderFavSectionList();
   updateSidebarActive();
-  applyFilters();
+  // Immediately, not on the usual 80ms debounce: the focus ring below goes
+  // on the first row, which has to exist by then. Debounced, the ring found
+  // an empty list and was never drawn, and OK pressed in that window did
+  // nothing.
+  applyFilters(true);
   tvRowIndex = 0;
   setTVZone("channel-list");
+
+  // After the list is painted: a user-supplied guide is a large download
+  // and must not hold up the first frame of channels.
+  Nav.whenShown("livetv", function () {
+    return setTimeout(function () {
+      return loadXMLTV(playlistEpgUrl);
+    }, 500);
+  });
 }
 
 // ── Channel selection ─────────────────────────────────────────────────────────
-function selectChannel(_x3) {
+function selectChannel(_x5) {
   return _selectChannel.apply(this, arguments);
 }
 function _selectChannel() {
-  _selectChannel = _asyncToGenerator(/*#__PURE__*/_regenerator().m(function _callee4(ch) {
+  _selectChannel = _asyncToGenerator(/*#__PURE__*/_regenerator().m(function _callee5(ch) {
     var _listings;
-    var _selSid, playUrl, listings, _findNowNext2, cur, next, _t6, _t7;
-    return _regenerator().w(function (_context4) {
-      while (1) switch (_context4.p = _context4.n) {
+    var _selSid, playUrl, listings, _findNowNext2, cur, next, _t7, _t8;
+    return _regenerator().w(function (_context5) {
+      while (1) switch (_context5.p = _context5.n) {
         case 0:
           currentChannel = ch;
           _selSid = String(ch.stream_id);
@@ -327,34 +497,34 @@ function _selectChannel() {
           showOSD(); // immediate banner on channel switch — EPG data populated below
           listings = epgCache[ch.stream_id];
           if (!(!listings && !epgBlocked)) {
-            _context4.n = 8;
+            _context5.n = 8;
             break;
           }
           epgCache[ch.stream_id] = null;
-          _context4.p = 1;
+          _context5.p = 1;
           if (!(ch._source === "m3u")) {
-            _context4.n = 3;
+            _context5.n = 3;
             break;
           }
-          _context4.n = 2;
+          _context5.n = 2;
           return m3uGetEPG(ch.stream_id);
         case 2:
-          _t6 = _context4.v;
-          _context4.n = 5;
+          _t7 = _context5.v;
+          _context5.n = 5;
           break;
         case 3:
-          _context4.n = 4;
+          _context5.n = 4;
           return xtreamGetEPG(cfg, ch.stream_id);
         case 4:
-          _t6 = _context4.v;
+          _t7 = _context5.v;
         case 5:
-          listings = _t6;
-          _context4.n = 7;
+          listings = _t7;
+          _context5.n = 7;
           break;
         case 6:
-          _context4.p = 6;
-          _t7 = _context4.v;
-          if (Net.isHttpError(_t7, 403) || Net.isHttpError(_t7, 401)) epgBlocked = true;
+          _context5.p = 6;
+          _t8 = _context5.v;
+          if (Net.isHttpError(_t8, 403) || Net.isHttpError(_t8, 401)) epgBlocked = true;
           listings = [];
         case 7:
           epgCache[ch.stream_id] = listings;
@@ -362,22 +532,28 @@ function _selectChannel() {
           scheduleEpgSave();
         case 8:
           if ((_listings = listings) !== null && _listings !== void 0 && _listings.length) {
-            _context4.n = 9;
+            _context5.n = 9;
             break;
           }
           setEPG("now", "No EPG data", "", "");
           showOSD();
-          return _context4.a(2);
+          return _context5.a(2);
         case 9:
-          _findNowNext2 = _findNowNext(listings), cur = _findNowNext2.cur, next = _findNowNext2.next;
-          setEPG("now", xtreamDecodeEPG(cur.title), formatTimeRange(cur), xtreamDecodeEPG(cur.description));
-          document.getElementById("epg-bar-fill").style.width = calcProgress(cur) + "%";
-          if (next) setEPG("next", xtreamDecodeEPG(next.title), formatTimeRange(next), "");
-          showOSD();
+          if (!(currentChannel !== ch)) {
+            _context5.n = 10;
+            break;
+          }
+          return _context5.a(2);
         case 10:
-          return _context4.a(2);
+          _findNowNext2 = _findNowNext(listings), cur = _findNowNext2.cur, next = _findNowNext2.next;
+          setEPG("now", epgTitle(cur), formatTimeRange(cur), epgDesc(cur));
+          document.getElementById("epg-bar-fill").style.width = calcProgress(cur) + "%";
+          if (next) setEPG("next", epgTitle(next), formatTimeRange(next), "");
+          showOSD();
+        case 11:
+          return _context5.a(2);
       }
-    }, _callee4, null, [[1, 6]]);
+    }, _callee5, null, [[1, 6]]);
   }));
   return _selectChannel.apply(this, arguments);
 }
@@ -409,6 +585,36 @@ function channelStep(delta) {
   }
 }
 
+// ── As a screen of index.html ─────────────────────────────────────────────────
+// js/shell.js hides Live TV instead of unloading it. Hidden, it gives the video
+// decoder back — a stream left playing keeps one of the TV's few decode
+// pipelines and, on webOS 5 and below, a hardware video plane behind whatever
+// screen is in front — and closes everything that would take keys. Shown
+// again, it plays the channel it was playing.
+
+var _resumeChannel = null;
+Nav.onLeave("livetv", function () {
+  // Closing the grid hands its channel back to the preview, which starts it…
+  if (typeof Multiview !== "undefined" && Multiview.isOpen()) Multiview.close();
+  if (typeof ChannelNumbers !== "undefined") ChannelNumbers.cancel();
+  closeContextMenus();
+  closeAssignPanels();
+  document.querySelectorAll(".modal-overlay").forEach(function (m) {
+    return m.remove();
+  });
+  if (isFullscreen()) toggleFullscreen();
+  // …so this comes last.
+  _resumeChannel = currentChannel;
+  try {
+    player.stop();
+  } catch (_) {}
+});
+Nav.onEnter("livetv", function () {
+  refreshVirtualScroll();
+  _restoreZoneFocus();
+  if (_resumeChannel) selectChannel(_resumeChannel);
+});
+
 // ── Bootstrap ─────────────────────────────────────────────────────────────────
 
 // Run immediately: this script is loaded with `defer`, so the DOM is already
@@ -417,20 +623,17 @@ function channelStep(delta) {
 (function boot() {
   // Publish the active Xtream profile as IPTV_CONFIG, which is what
   // data/xtream.js reads. M3U profiles take their own path via
-  // iptv_m3u_config / iptv_source_type.
+  // m3uLoadConfig(), which reads the active profile too.
   try {
     var active = Config.resolve();
     if (active && active.type !== "m3u" && active.server_url) window.IPTV_CONFIG = active;
   } catch (_) {}
-  loadXMLTVFromCache();
+
+  // XMLTV loads from _bootUI once the channel list exists — matching a
+  // guide against no channels does nothing.
   measureRowHeight();
   initVirtualScroll();
   initTVNavigation();
   if (typeof tvSetBackUrl === "function") tvSetBackUrl("../index.html");
   initApp();
-  if (load("iptv_custom_epg_url", "")) {
-    setTimeout(function () {
-      return mergeXMLTVIntoEpgCache();
-    }, 2000);
-  }
 })();

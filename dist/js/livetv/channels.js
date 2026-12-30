@@ -16,27 +16,31 @@
 
 var CHANNEL_CACHE_KEY = "iptv_ch_v2";
 var CAT_CACHE_KEY = "iptv_cat_v2";
+/* A saved list older than this is downloaded again by Home's prefetch
+   (js/prewarm.js), and Live TV checks the login before refreshing it. Lists
+   used to be thrown away at this age, so anyone who watched once a day
+   waited for the provider every day. */
 var CACHE_TTL_MS = 4 * 60 * 60 * 1000;
+/* A saved list this young isn't refreshed when Live TV opens: Home's prefetch,
+   or a launch just before, has only now downloaded it. */
+var CHANNELS_FRESH_MS = Store.LIST_FRESH_MS;
+
+/* Any saved list up to a week old (Store.LIST_KEEP_MS): shown straight away
+   and refreshed behind it. */
 function loadChannelCache() {
-  return Store.cacheGet(CHANNEL_CACHE_KEY, CACHE_TTL_MS);
-}
+  return Store.cacheEntry(CHANNEL_CACHE_KEY, Store.LIST_KEEP_MS);
+} // { ts, data } or null
 function loadCatCache() {
-  return Store.cacheGet(CAT_CACHE_KEY, CACHE_TTL_MS);
+  return Store.cacheGet(CAT_CACHE_KEY, Store.LIST_KEEP_MS);
 }
 
 // A provider's channel object carries a dozen fields nothing here reads. With
 // 20 000 channels that difference is the whole storage quota, so only what the
-// list and the guide actually use is kept.
+// list and the guide actually use is kept — Models.cachedChannel, the same
+// shape the homepage prewarm writes.
 function _slimChannels(channels, withEpgId) {
   return channels.map(function (ch) {
-    var slim = {
-      stream_id: ch.stream_id,
-      name: ch.name,
-      category_id: ch.category_id,
-      stream_icon: ch.stream_icon || ""
-    };
-    if (withEpgId) slim.epg_channel_id = ch.epg_channel_id || "";
-    return slim;
+    return Models.cachedChannel(ch, withEpgId);
   });
 }
 function saveChannelCache(channels, categories) {
@@ -65,7 +69,12 @@ var VS_OVERSCAN = 5;
 function measureRowHeight() {
   try {
     var probe = document.createElement("div");
-    probe.style.cssText = "position:absolute;visibility:hidden;height:var(--row-h)";
+    /* The plain 6rem first: an engine without custom properties (webOS 3)
+       drops the var() declaration and keeps it, so the probe still
+       measures the row at the current interface scale instead of 0 —
+       which left VS_ROW_H at the 100%-scale 96px while every row was
+       drawn 120px tall, and the list drifted further off with each row. */
+    probe.style.cssText = "position:absolute;visibility:hidden;height:6rem;height:var(--row-h)";
     document.body.appendChild(probe);
     var h = probe.offsetHeight;
     document.body.removeChild(probe);
@@ -88,6 +97,10 @@ function initVirtualScroll() {
         _vsRender();
       });
     }
+    // The guide is fetched for the rows around the viewport only, so a
+    // scroll is what asks for the next stretch of it. Debounced: holding
+    // DOWN through a long list must not fire a request per row.
+    scheduleEpgWindowLoad();
   }, {
     passive: true
   });
@@ -109,6 +122,30 @@ function _vsSyncScroll() {
   _vsScrollTop = wrap.scrollTop;
   _vsRender();
 }
+
+/* Live TV shown again as a screen of index.html (js/shell.js). Hidden, nothing
+   in it has a size — and it may even have built its list then, if it was left
+   while still loading — so measure the rows and the viewport again and draw
+   the rows that are really in view. */
+function refreshVirtualScroll() {
+  measureRowHeight();
+  var wrap = document.getElementById("channel-list-wrap");
+  var list = document.getElementById("channel-list");
+  if (!wrap || !list) return;
+  _vsHeight = _vsViewHeight(wrap);
+  _vsScrollTop = wrap.scrollTop;
+  if (!_vsChannels.length) return;
+  list.style.height = _vsChannels.length * VS_ROW_H + "px";
+  _vsRender();
+}
+
+/* The list's viewport, which can't be taller than the window. Measured before
+   the page's styles apply — a stylesheet that never loaded, on Live TV as a
+   screen of index.html — the list would be as tall as all its rows, and every
+   one of them would be drawn. Hidden it measures 0: keep the last height. */
+function _vsViewHeight(wrap) {
+  return Math.min(wrap.clientHeight, window.innerHeight) || _vsHeight;
+}
 function _vsSetChannels(channels, keepScroll) {
   _vsChannels = channels;
   var wrap = document.getElementById("channel-list-wrap");
@@ -123,7 +160,7 @@ function _vsSetChannels(channels, keepScroll) {
   if (!keepScroll) {
     wrap.scrollTop = _vsScrollTop = 0;
   }
-  _vsHeight = wrap.clientHeight || _vsHeight;
+  _vsHeight = _vsViewHeight(wrap);
   _vsRender();
 }
 function _vsRender() {
@@ -375,6 +412,8 @@ function _doApply() {
   var channels = getFilteredChannels();
   var container = document.getElementById("channel-list");
   if (!channels.length) {
+    _vsChannels = [];
+    _keepScrollOnApply = false;
     container.style.height = "auto";
     container.style.position = "static";
     var isFavView = activeCategory === "favs";

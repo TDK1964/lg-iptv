@@ -15,7 +15,7 @@
 var catItems = [], catFocus = 0, catReturn = 'rails';
 
 function openCategory(title, type, catId) {
-    var ck = 'vod_content_' + Config.scope(cfg) + '_' + type + '_' + catId;
+    var ck = 'vod_content_' + Config.scope(vodCfg) + '_' + type + '_' + catId;
     var cached = cacheGet(ck);
     catReturn = zone;
 
@@ -29,7 +29,8 @@ function openCategory(title, type, catId) {
        refetch rather than showing an empty grid. */
     elCategoryGrid.innerHTML = '<div class="vod-cat-loading">Loading…</div>';
     var action = type === 'series' ? 'get_series' : 'get_vod_streams';
-    fetchCached(ck, apiUrl('action=' + action + '&category_id=' + encodeURIComponent(catId)))
+    fetchCachedList(ck, apiUrl('action=' + action + '&category_id=' + encodeURIComponent(catId)),
+                    type === 'series' ? Models.series : Models.movie)
         .then(function (data) {
             if (elCategory.hidden) return;                  // user left already
             renderCategory(Array.isArray(data) ? data : [], type);

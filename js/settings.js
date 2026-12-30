@@ -10,8 +10,10 @@
             return v !== null ? JSON.parse(v) : fallback;
         } catch (e) { return fallback; }
     }
+    /* Through Store, so a store filled to the quota by caches makes room for
+       the profile list instead of silently dropping the edit. */
     function save(key, val) {
-        try { localStorage.setItem(key, JSON.stringify(val)); } catch (e) {}
+        Store.set(key, val);
     }
 
     /* ── Status helper ─────────────────────────────────────────────────────── */
@@ -86,12 +88,14 @@
     function setActiveId(id) {
         var changed = String(getActiveId() || '') !== String(id || '');
         save('iptv_active_profile', id);
+        /* Keep the legacy source-type key in step with the profile for
+           anything that still reads it. Config.sourceType() goes by the
+           profile itself, so this is belt and braces. */
+        var p = profiles.find(function (x) { return x.id === id; });
+        if (p) save('iptv_source_type', p.type === 'm3u' ? 'm3u' : 'xtream');
         if (!changed) return;
-        try {
-            localStorage.removeItem('iptv_ch_v2');
-            localStorage.removeItem('iptv_cat_v2');
-            localStorage.removeItem('iptv_m3u_v1');
-        } catch (e) {}
+        Store.remove('iptv_ch_v2');
+        Store.remove('iptv_cat_v2');
     }
 
     /* ── State ─────────────────────────────────────────────────────────────── */
@@ -246,9 +250,12 @@
         });
     }
 
+    /* Normalised as they are read, so "myhost.tv:8080" is saved (and tried)
+       as http://myhost.tv:8080 rather than as a relative path that can only
+       fail — see Config.normaliseServerUrl(). */
     function getUrlsFromList() {
         return Array.from(document.querySelectorAll('#url-list .url-row input'))
-            .map(function (el) { return el.value.trim().replace(/\/+$/, ''); })
+            .map(function (el) { return Config.normaliseServerUrl(el.value); })
             .filter(function (v) { return v !== ''; });
     }
 
@@ -345,9 +352,10 @@
             profile.epg_url = epgUrl; profile.epg_match = epgMatch;
             saveProfiles(profiles);
             activeId = profile.id; setActiveId(activeId);
-            save('iptv_source_type', 'm3u');
             save('iptv_m3u_config', { playlist_url: playlistUrl });
-            try { localStorage.removeItem('iptv_m3u_v1'); } catch (e) {}
+            /* Saving is the user asking for a fresh look at the playlist. */
+            Store.remove('iptv_m3u_v1');
+            Store.removeByPrefix('iptv_m3u_v2:');
             renderProfileList();
             setStatus('profile-status', 'Saved — returning…', 'ok');
             setTimeout(function () { tvGoBack('../index.html'); }, 900);
@@ -374,10 +382,9 @@
 
         function connectSuccess(url) {
             activeId = profile.id; setActiveId(activeId);
-            save('iptv_source_type', 'xtream');
             save('iptv_active_resolved_url', url);
-            try { localStorage.removeItem('iptv_ch_v2'); } catch (e) {}
-            try { localStorage.removeItem('iptv_cat_v2'); } catch (e) {}
+            Store.remove('iptv_ch_v2');
+            Store.remove('iptv_cat_v2');
             renderProfileList();
             setStatus('profile-status', 'Connected — returning…', 'ok');
             setTimeout(function () { tvGoBack('../index.html'); }, 900);
@@ -396,14 +403,7 @@
         /* For each https URL, also try http on the same host/port. Some servers
            use a cert/TLS version the TV's browser rejects (even though a native
            app accepts it) — http sidesteps that. https is always tried first. */
-        var tryList = [];
-        urls.forEach(function (u) {
-            tryList.push(u);
-            if (/^https:/i.test(u)) {
-                var alt = u.replace(/^https:/i, 'http:');
-                if (tryList.indexOf(alt) === -1) tryList.push(alt);
-            }
-        });
+        var tryList = Config.candidateUrls({ server_urls: urls });
 
         (function tryUrls(index) {
             if (index >= tryList.length) { reportFailure(); return; }
@@ -411,10 +411,12 @@
             setStatus('profile-status', 'Trying ' + (index + 1) + '/' + tryList.length + '…', '');
             var loginUrl = url + '/player_api.php?username=' +
                 encodeURIComponent(username) + '&password=' + encodeURIComponent(password);
-            var ctrl = new AbortController();
-            var tid  = setTimeout(function () { ctrl.abort(); }, 12000);
-            fetch(loginUrl, { signal: ctrl.signal })
-                .then(function (r) { clearTimeout(tid); if (!r.ok) throw new Error('HTTP ' + r.status); return r.json(); })
+            /* Net's timeout holds on every webOS version. The bare fetch +
+               AbortController this used never timed out on webOS 4/5 (the
+               controller is a stub there), so a URL that accepted the
+               connection and never answered stalled on "Trying 1/2…" for good
+               and the working URL after it was never reached. */
+            Net.json(loginUrl, { timeout: 12000 })
                 .then(function (data) {
                     var ui = data && data.user_info;
                     // Explicit failed login → server is fine, credentials are wrong.
@@ -433,9 +435,23 @@
                     if (data) { connectSuccess(url); return; }
                     tryUrls(index + 1);
                 })
-                .catch(function () { clearTimeout(tid); tryUrls(index + 1); });
+                .catch(function () { tryUrls(index + 1); });
         }(0));
     });
+
+    /* ── Display panel: screens ────────────────────────────────────────────────
+       Whether index.html keeps Home, Live TV, VOD and Catch-up loaded as one
+       page (js/shell.js, core/nav.js). Read when the app next loads — which
+       leaving Settings does. */
+    (function populateScreens() {
+        var sel = document.getElementById('cfg-keep-screens');
+        if (!sel || typeof Nav === 'undefined') return;
+        sel.value = loadRaw(Nav.KEEP_KEY, '1') === '0' ? '0' : '1';
+        sel.addEventListener('change', function () {
+            saveRaw(Nav.KEEP_KEY, sel.value);
+            setStatus('keep-screens-status', 'Saved — takes effect when you leave Settings.', 'ok', 5000);
+        });
+    }());
 
     /* ── Display panel: interface size ─────────────────────────────────────────
        Applied live on change so the user sees the new size while choosing,
@@ -478,7 +494,7 @@
         try { return localStorage.getItem(key) || fallback; } catch (e) { return fallback; }
     }
     function saveRaw(key, val) {
-        try { localStorage.setItem(key, val); } catch (e) {}
+        Store.setRaw(key, val);
     }
 
     function refreshLastUsedHint() {
@@ -501,6 +517,9 @@
             refreshLastUsedHint();
             sel.addEventListener('change', function () {
                 saveRaw(PLAYER_PREF_KEY, sel.value);
+                /* Choosing an engine here is also the way to undo the one the
+                   player learned for live channels after a freeze. */
+                try { localStorage.removeItem('iptv_live_engine_hint'); } catch (e) {}
                 refreshLastUsedHint();
                 setStatus('player-pref-status', 'Saved — applies to the next stream you start.', 'ok', 4000);
             });
@@ -856,6 +875,14 @@
         list.appendChild(diagRow('Platform',
             P ? P.describe() : 'unknown',
             (P && P.isWebOS) ? 'Running on webOS' : 'Not a webOS browser'));
+
+        /* Script errors caught on any screen (assets/boot.js). First, because
+           when something "doesn't work" this is usually the whole answer. */
+        var errors = (typeof ErrorLog !== 'undefined') ? ErrorLog.list() : [];
+        list.appendChild(errors.length
+            ? diagBlock('Errors', errors.map(errorLine).join('\n'),
+                        'Newest first — "Send a problem report" below passes these on')
+            : diagRow('Errors', 'None', 'No script errors recorded on any screen'));
         if (dev.modelName || dev.firmwareVersion) {
             list.appendChild(diagRow('Device',
                 (dev.modelName || '?') + (dev.firmwareVersion ? '  ·  ' + dev.firmwareVersion : '')));
@@ -889,6 +916,20 @@
         if (unhandled && unhandled.length) {
             list.appendChild(diagRow('Unrecognised remote keys', unhandled.join(', '),
                 'Key codes seen on Live TV that nothing responds to'));
+        }
+
+        /* Live streams that froze mid-play and what the player did about it,
+           written by player/engine.js. Empty is the healthy state. */
+        var liveHint = loadRaw('iptv_live_engine_hint', '');
+        if (liveHint) {
+            list.appendChild(diagRow('Live channels start on', PLAYER_LABELS[liveHint] || liveHint,
+                'Learned after the native player froze — pick a player in Player to reset'));
+        }
+        var plog = load('iptv_playback_log', null);
+        if (plog && plog.length) {
+            list.appendChild(diagBlock('Playback freezes & recoveries', plog.map(function (e) {
+                return new Date(e.ts).toLocaleString() + '  ' + e.text;
+            }).join('\n'), 'Newest first'));
         }
 
         /* Whether the track APIs exist at all on this build. Existence is not
@@ -935,8 +976,9 @@
             }
         }
 
-        /* Per-page load times, recorded by assets/boot.js on every page. This is
-           the number that decides whether a single-page rewrite is worthwhile. */
+        /* Load times: each page's, recorded by assets/boot.js, and each screen's
+           of index.html (js/shell.js) — "#vod" the first time it opens, "#vod
+           again" coming back to it. */
         var timings = load(UIScale && UIScale.TIMING_KEY ? UIScale.TIMING_KEY : 'iptv_page_timings', null);
         if (!timings) { try { timings = JSON.parse(localStorage.getItem('iptv_page_timings') || 'null'); } catch (e) {} }
         if (timings) {
@@ -947,10 +989,9 @@
                 list.appendChild(diagRow('Load · ' + n, (t && t.ready ? t.ready + ' ms' : '—'),
                     t && t.full ? 'fully loaded ' + t.full + ' ms' : ''));
             });
-            list.appendChild(diagRow('Navigation cost',
+            list.appendChild(diagRow('Slowest load',
                 slowest ? slowest + ' ms' : '—',
-                slowest > 800 ? 'Slow — a single-page rewrite would help'
-                              : slowest ? 'Acceptable — a rewrite would not pay off' : ''));
+                slowest > 800 ? 'Slow on this TV' : slowest ? 'Fine' : ''));
         } else {
             list.appendChild(diagRow('Page load times', 'none recorded yet',
                 'Visit Live TV and VOD, then come back'));
@@ -964,11 +1005,148 @@
         rebuildFocusables();
     }
 
+    function shortTime(ts) {
+        var d = new Date(ts);
+        function p(n) { return (n < 10 ? '0' : '') + n; }
+        return p(d.getDate()) + '/' + p(d.getMonth() + 1) + ' ' + p(d.getHours()) + ':' + p(d.getMinutes());
+    }
+
+    function errorLine(e) {
+        return shortTime(e.ts) + '  ' + e.page + '  ' + e.msg + (e.at ? '  @ ' + e.at : '') + (e.n > 1 ? '  ×' + e.n : '');
+    }
+
+    /* ── Problem report ───────────────────────────────────────────────────────
+       Everything a bug report needs, as plain text in a QR code: the user
+       scans it with their phone, copies the text and pastes it into the
+       support Discord. No server is involved, nothing leaves the TV unless
+       they choose to send it, and it works on every webOS version. Credentials
+       never appear: no server URLs are included, and the error text has
+       already had stream paths and API queries masked (assets/boot.js). Kept
+       short — a QR code holds ~2 KB and grows hard to scan well before that. */
+    var REPORT_MAX = 1500;
+
+    function buildReport() {
+        var P = (typeof Platform !== 'undefined') ? Platform : null;
+        var dev = deviceInfo();
+        var out = [];
+        out.push('LG-IPTV problem report ' + (_localVer ? 'v' + _localVer : '') + '  ' + new Date().toISOString().slice(0, 16));
+        out.push('Platform: ' + (P ? P.describe() : '?') +
+                 (P && P.flexGap === false ? ', no flex gap' : '') +
+                 (P && P.pipCompatActive ? ', PiP compat' : ''));
+        if (dev.modelName || dev.firmwareVersion) out.push('Device: ' + (dev.modelName || '?') + ' ' + (dev.firmwareVersion || ''));
+        out.push('Screen: ' + window.innerWidth + 'x' + window.innerHeight +
+                 ', scale ' + Math.round((typeof UIScale !== 'undefined' ? UIScale.get() : 1) * 100) + '%');
+        out.push('Source: ' + Config.sourceType() + ', ' + profiles.length + ' profile(s)' +
+                 ', player ' + loadRaw(PLAYER_PREF_KEY, 'auto') +
+                 (loadRaw('iptv_live_engine_hint', '') ? ', live on ' + loadRaw('iptv_live_engine_hint', '') : ''));
+        out.push('Storage: ' + Math.round(storageBytes() / 1024) + ' KB');
+
+        var errors = (typeof ErrorLog !== 'undefined') ? ErrorLog.list() : [];
+        out.push('Errors: ' + (errors.length ? '' : 'none'));
+        errors.slice(0, 6).forEach(function (e) { out.push('- ' + errorLine(e)); });
+
+        var plog = load('iptv_playback_log', null) || [];
+        if (plog.length) {
+            out.push('Playback:');
+            plog.slice(0, 4).forEach(function (e) { out.push('- ' + shortTime(e.ts) + '  ' + e.text); });
+        }
+        var unhandled = load('iptv_unhandled_keys', null);
+        if (unhandled && unhandled.length) out.push('Unhandled keys: ' + unhandled.join(', '));
+        var sd = load('iptv_subs_diag', null);
+        if (sd) out.push('Last subtitles: reported ' + (sd.reported || 0) + ', files ' + (sd.files || 0) +
+                         ', loaded ' + (sd.loaded || 0) + (sd.failed ? ', failed ' + sd.failed : ''));
+        out.push('UA: ' + (navigator.userAgent || ''));
+
+        var text = (typeof ErrorLog !== 'undefined') ? ErrorLog.mask(out.join('\n')) : out.join('\n');
+        return text.length > REPORT_MAX ? text.slice(0, REPORT_MAX - 1) + '…' : text;
+    }
+
+    var _reportEl = null;
+
+    function showReport() {
+        closeReport();
+        var text = buildReport();
+        var box = document.createElement('div');
+        box.className = 'modal-box';
+        box.id = 'report-box';
+
+        var qrWrap = document.createElement('div');
+        qrWrap.id = 'report-qr';
+        try {
+            /* UTF-8, not the library's default Latin-1: error text and the
+               ×/· separators are not all ASCII. */
+            if (qrcode.stringToBytesFuncs && qrcode.stringToBytesFuncs['UTF-8']) {
+                qrcode.stringToBytes = qrcode.stringToBytesFuncs['UTF-8'];
+            }
+            var qr = qrcode(0, 'L');
+            qr.addData(text);
+            qr.make();
+            var img = document.createElement('img');
+            img.alt = 'Problem report QR code';
+            img.src = qr.createDataURL(4, 8);
+            qrWrap.appendChild(img);
+        } catch (e) {
+            qrWrap.textContent = 'The report is too long for a QR code on this TV — photograph the text instead.';
+        }
+
+        var side = document.createElement('div');
+        side.id = 'report-side';
+        var h = document.createElement('div');
+        h.className = 'modal-heading';
+        h.textContent = 'Problem report';
+        var how = document.createElement('p');
+        how.id = 'report-how';
+        how.textContent = 'Scan with your phone, copy the text it shows, and paste it into the support ' +
+                          'channel on Discord. It contains no passwords or server addresses.';
+        var pre = document.createElement('pre');
+        pre.id = 'report-text';
+        pre.textContent = text;
+        var hint = document.createElement('p');
+        hint.id = 'report-keys';
+        hint.textContent = 'OK or BACK to close  ·  ▲ ▼ to scroll';
+        side.appendChild(h); side.appendChild(how); side.appendChild(pre); side.appendChild(hint);
+
+        box.appendChild(qrWrap);
+        box.appendChild(side);
+        var overlay = document.createElement('div');
+        overlay.className = 'modal-overlay';
+        overlay.id = 'report-overlay';
+        overlay.appendChild(box);
+        overlay.addEventListener('click', function (e) { if (e.target === overlay) closeReport(); });
+        document.body.appendChild(overlay);
+        _reportEl = overlay;
+    }
+
+    function closeReport() {
+        if (_reportEl && _reportEl.parentNode) _reportEl.parentNode.removeChild(_reportEl);
+        _reportEl = null;
+    }
+
+    /* While the report is up it owns the remote: OK/BACK close it, UP/DOWN
+       scroll the text. Returns true when the key was used. */
+    function reportKey(kc) {
+        if (!_reportEl) return false;
+        if (kc === KEY.BACK || kc === KEY.ENTER) { closeReport(); applyFocus(focusIndex); return true; }
+        var pre = document.getElementById('report-text');
+        if (pre && (kc === KEY.UP || kc === KEY.DOWN)) pre.scrollTop += (kc === KEY.DOWN ? 1 : -1) * 60;
+        return true;
+    }
+
     (function wireDiagnostics() {
         var btn = document.getElementById('diag-refresh-btn');
         if (btn) btn.addEventListener('click', function () {
             renderDiagnostics();
             setStatus('diag-status', 'Refreshed.', 'ok', 2500);
+        });
+        var rep = document.getElementById('diag-report-btn');
+        if (rep) rep.addEventListener('click', showReport);
+        var clr = document.getElementById('diag-clear-btn');
+        if (clr) clr.addEventListener('click', function () {
+            if (typeof ErrorLog !== 'undefined') ErrorLog.clear();
+            Store.remove('iptv_playback_log');
+            Store.remove('iptv_unhandled_keys');
+            renderDiagnostics();
+            setStatus('diag-status', 'Logs cleared.', 'ok', 2500);
         });
     }());
 
@@ -1151,14 +1329,22 @@
         setTimeout(function () { tvGoBack('../index.html'); }, 1500);
     }
 
-    /* ── Cache panel ───────────────────────────────────────────────────────── */
+    /* ── Cache panel ─────────────────────────────────────────────────────────
+       Both buttons used to miss most of what they named. The guide cache has
+       been stored per profile ("iptv_epg_v2:<profile>") for a while, so
+       removing the bare "iptv_epg_v2" key cleared nothing at all; and the
+       channel button left the M3U playlist, catch-up and VOD caches in place.
+       Store knows every cache family, so it does the clearing. */
     document.getElementById('cfg-clear-cache-btn').addEventListener('click', function () {
-        try { localStorage.removeItem('iptv_ch_v2'); localStorage.removeItem('iptv_cat_v2'); } catch (e) {}
-        setStatus('cfg-clear-ch-status', 'Channel cache cleared.', 'ok', 3000);
+        var n = Store.clearCaches();
+        setStatus('cfg-clear-ch-status', n ? 'Cleared ' + n + ' cached list' + (n === 1 ? '' : 's') + '.'
+                                           : 'Nothing was cached.', 'ok', 3000);
+        renderDiagnostics();
     });
 
     document.getElementById('cfg-clear-epg-btn').addEventListener('click', function () {
-        try { localStorage.removeItem('iptv_epg_v2'); localStorage.removeItem('iptv_xmltv_cache'); } catch (e) {}
+        Store.removeByPrefix('iptv_epg_v2');
+        Store.remove('iptv_xmltv_cache');
         setStatus('cfg-clear-epg-status', 'EPG cache cleared.', 'ok', 3000);
     });
 
@@ -1169,13 +1355,13 @@
     var _localVer = null, _pendingIpk = null;
 
     function updFetch(url) {
-        var ctrl = new AbortController();
-        var tid  = setTimeout(function () { ctrl.abort(); }, 12000);
-        return fetch(url, { signal: ctrl.signal, cache: 'no-store' })
-            .then(function (r) { clearTimeout(tid); if (!r.ok) throw new Error('HTTP ' + r.status); return r.json(); })
-            .catch(function (e) { clearTimeout(tid); throw e; });
+        return Net.json(url, { timeout: 12000, cache: 'no-store' });
     }
-    function updLocalVersion() { return updFetch('../appinfo.json').then(function (d) { return d.version; }); }
+    /* appinfo.json is a file in the app package, and native fetch refuses
+       file:// URLs outright — so on every webOS with native fetch the version
+       read as "unknown" and "Check for updates" always failed before it had
+       asked GitHub anything. Net.local reads it with XHR. */
+    function updLocalVersion() { return Net.localJSON('../appinfo.json').then(function (d) { return d.version; }); }
     function updRemoteManifest() {
         return updFetch(UPD_MANIFEST + '?t=' + Date.now())
             .catch(function () { return updFetch(UPD_FALLBACK + '?t=' + Date.now()); });
@@ -1214,31 +1400,65 @@
         });
     });
 
+    /* The install request goes straight to the platform's service bus.
+       `webOS.service` only exists when LG's webOSTV.js is loaded, which this
+       app never does, so the old check always answered "isn't available" —
+       and its URI ended in /dev/install with method "install" appended,
+       which would have addressed a method that doesn't exist even if it had
+       run. PalmServiceBridge is what webOSTV.js uses underneath. */
+    function lunaSubscribe(uri, params, onMessage) {
+        if (typeof PalmServiceBridge === 'undefined') return false;
+        var bridge = new PalmServiceBridge();
+        bridge.onservicecallback = function (raw) {
+            var msg;
+            try { msg = JSON.parse(raw); } catch (e) { msg = { returnValue: false, errorText: String(raw) }; }
+            onMessage(msg, bridge);
+        };
+        bridge.call(uri, JSON.stringify(params));
+        return bridge;
+    }
+
     document.getElementById('upd-install-btn').addEventListener('click', function () {
         if (!_pendingIpk) return;
-        if (typeof webOS === 'undefined' || !webOS.service) {
-            setStatus('upd-progress', 'Install service isn’t available on this device.', 'err'); return;
+        var done = false;
+        function finish(ok, text) {
+            if (done) return;
+            done = true;
+            setStatus('upd-progress', text, ok ? 'ok' : 'err');
+            if (ok) setTimeout(function () { Dom.exitApp(); }, 2000);
+        }
+        var bridge = lunaSubscribe('luna://com.webos.appInstallService/dev/install',
+            { id: UPD_APP_ID, ipkUrl: _pendingIpk, subscribe: true },
+            function (msg) {
+                if (msg.returnValue === false) {
+                    finish(false, 'Install failed: ' + (msg.errorText || msg.errorCode || 'unknown error'));
+                    return;
+                }
+                var state = String((msg.details && (msg.details.state || msg.details.status)) || msg.state || '').toLowerCase();
+                if (/fail|error|cancel/.test(state)) {
+                    finish(false, 'Install failed: ' +
+                        ((msg.details && (msg.details.errorText || msg.details.reason)) || state));
+                } else if (state === 'installed') {
+                    finish(true, 'Installed — restarting…');
+                } else if (state) {
+                    setStatus('upd-progress', 'Installing… (' + state + ')', '');
+                }
+            });
+        if (!bridge) {
+            setStatus('upd-progress', 'Install service isn’t available on this device — install the new version with Dev Manager or Homebrew Channel.', 'err');
+            return;
         }
         setStatus('upd-progress', 'Installing… the app will restart when done.', '');
-        webOS.service.request('luna://com.webos.appInstallService/dev/install', {
-            method: 'install',
-            parameters: { id: UPD_APP_ID, ipkUrl: _pendingIpk },
-            onSuccess: function () {
-                setStatus('upd-progress', 'Installed — restarting…', 'ok');
-                setTimeout(function () { try { webOS.platformBack(); } catch (e) {} try { window.close(); } catch (e) {} }, 2000);
-            },
-            onFailure: function (err) {
-                var msg = err && (err.errorText || err.errorCode);
-                setStatus('upd-progress', 'Install failed: ' + (msg ? msg : 'unknown error'), 'err');
-            }
-        });
+        setTimeout(function () {
+            finish(false, 'No answer from the TV’s installer — install the new version with Dev Manager or Homebrew Channel.');
+        }, 180000);
     });
 
     /* ── Back navigation ───────────────────────────────────────────────────── */
     if (typeof tvGoBack !== 'function') {
         window.tvGoBack = function (backUrl) {
-            if (backUrl) { window.location.href = backUrl; }
-            else if (typeof webOS !== 'undefined') { webOS.platformBack(); }
+            if (backUrl) { Nav.go(backUrl); }
+            else { Dom.exitApp(); }
         };
     }
     document.getElementById('back-btn').addEventListener('click', function () {
@@ -1544,7 +1764,8 @@
     }
 
     window.addEventListener('keydown', function (e) {
-        var kc = e.keyCode || e.which;
+        var kc = Dom.keyCode(e);   // also maps remotes that send only a named key
+        if (reportKey(kc)) { e.preventDefault(); e.stopImmediatePropagation(); return; }
         if (isInputFocused()) {
             var isArrow = kc === KEY.UP || kc === KEY.DOWN || kc === KEY.LEFT || kc === KEY.RIGHT;
             if (isArrow) {

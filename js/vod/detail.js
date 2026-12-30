@@ -98,7 +98,7 @@ function lazyFetchVodInfo(item) {
     if (!item.stream_id) return Promise.resolve(item);
     item._infoPromise = fetchJSON(apiUrl('action=get_vod_info&vod_id=' + encodeURIComponent(item.stream_id)))
         .then(function (data) {
-            item._subs = Subs.fromVodInfo(data, cfg);
+            item._subs = Subs.fromVodInfo(data, vodCfg);
             /* Record the reply HERE, at the request that actually made it. The
                player retries get_vod_info later and records there, but only for
                movies and only when it comes up empty — so for every other route
@@ -114,7 +114,15 @@ function lazyFetchVodInfo(item) {
                 });
             } catch (e) {}
             var info = (data && (data.info || data.movie_data)) || data || {};
-            item.container_extension = item.container_extension || info.container_extension;
+            /* The file type lives in `movie_data`, not `info` — Xtream puts the
+               TMDB metadata in `info` and the stream record in `movie_data`.
+               Reading it from `info` found nothing whenever `info` existed (on
+               almost every panel), so a title that arrived without its
+               extension — every search result, every My List entry — played
+               as ".mp4" and failed on anything else. */
+            var md = (data && data.movie_data) || {};
+            item.container_extension = item.container_extension || md.container_extension ||
+                                       info.container_extension || '';
             /* Kept for OpenSubtitles: an id matches far more reliably than a
                title string, which breaks on renames and release tags. */
             item._tmdb = info.tmdb_id || info.tmdb || '';
@@ -185,7 +193,7 @@ function loadSeries(item) {
                     }
                 }
                 if (firstEp) {
-                    Subs.recordDiag(titleOf(item) || '', Subs.fromEpisode(firstEp, cfg), {
+                    Subs.recordDiag(titleOf(item) || '', Subs.fromEpisode(firstEp, vodCfg), {
                         source:     'detail · get_series_info',
                         panelShape: Subs.describePayload(firstEp),
                         panelRaw:   Subs.rawSample(firstEp)
@@ -214,20 +222,10 @@ function loadSeries(item) {
 
 /* The season's episodes in a form the PLAYER can use, so "Next episode"
    there needs no API call and works even if the panel is slow or down by
-   the time an episode ends. Kept slim — this rides in localStorage. */
-var PLAYLIST_CAP = 120;
-
+   the time an episode ends. Models.playlist — the player builds the same
+   thing when it has to look a season up itself. */
 function buildPlaylist(eps) {
-    return eps.slice(0, PLAYLIST_CAP).map(function (ep) {
-        var num = ep.episode_num != null ? ep.episode_num : '';
-        return {
-            id:    ep.id,
-            ext:   ep.container_extension || (ep.info && ep.info.container_extension) || 'mp4',
-            num:   num,
-            title: ep.title || ('Episode ' + num),
-            subs:  Subs.fromEpisode(ep, cfg)
-        };
-    });
+    return Models.playlist(eps, function (ep) { return Subs.fromEpisode(ep, vodCfg); });
 }
 
 function selectSeason(sn) {
@@ -304,67 +302,59 @@ function playEpisode(playlist, idx, season, seriesName) {
    than the one in the url. */
 var _navigating = false;
 
+/* Back from the player as a screen of index.html (js/shell.js) rather than a
+   new page load: the next title may play, and what the player saved shows. */
+Nav.onEnter('vod', function () {
+    _navigating = false;
+    if (elDetail.hidden || !detailItem || detailIsSeries) return;
+    var prog = loadProgress()['m:' + detailItem.stream_id];
+    setText('vod-play-label', (prog && prog.pos > 30) ? 'Resume' : 'Play');
+});
+
 function playItem(meta) {
     if (_navigating) return;
     _navigating = true;
 
     var url = meta.type === 'episode' ? buildEpisodeUrl(meta.id, meta.ext) : buildMovieUrl(meta.id, meta.ext);
-    var key = (meta.type === 'episode' ? 'e:' : 'm:') + meta.id;
     var subs = meta.subs || EMPTY_SUBS;
 
     Subs.recordDiag(meta.name || '', subs, { source: meta.type });
 
-    /* Pairs this metadata with the navigation below, so the player can accept it
-       without having to compare url strings that took different routes. */
-    var token = Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
-
-    var payload = {
-        url: url, token: token,
-        key: key, type: meta.type, id: meta.id, ext: meta.ext,
-        name: meta.name || '', icon: meta.icon || '',
-        series_id: meta.series_id || '', season: meta.season || '', episode: meta.episode || '',
-        resume: meta.resume || 0,
-        subs: subs.files || [],
-        subs_embedded: subs.embedded || [],
-        subs_unknown: subs.unknown || 0,
-        /* The rest of the season, so the player can offer Next episode without
-           going back to the panel. Optional — the player refetches it from
-           series_id if it isn't here. */
-        series_name: meta.series_name || '',
-        playlist: meta.playlist || null,
-        playlist_index: (typeof meta.playlist_index === 'number') ? meta.playlist_index : -1,
-        /* Search hints for OpenSubtitles in the player. `search_name` is the
-           title to look up — for an episode that's the SERIES name, not
-           "Series · Episode", which matches nothing. */
-        search_name: meta.search_name || meta.name || '',
-        year: meta.year || '', tmdb_id: meta.tmdb_id || '', imdb_id: meta.imdb_id || ''
-    };
-
-    Store.setRaw('iptv_play_url', url);
-    Store.setRaw('iptv_play_title', meta.name || '');
-
-    /* This write MUST land. The player reads it to know what it is playing, and
-       discards it wholesale if the url inside doesn't match the one it was
-       given — so a rejected write doesn't degrade one feature, it silently
-       costs subtitles, resume position AND the next-episode button, while
-       leaving the previous title's metadata in place to be rejected.
-
-       The playlist is by far the largest part and the only optional one, so a
-       quota failure drops it and retries rather than losing everything. */
-    if (!Store.set('iptv_play_meta', payload)) {
-        payload.playlist = null;
-        payload.playlist_index = -1;
-        Store.set('iptv_play_meta', payload);
-    }
-
-    window.location.href = '../pages/player.html?t=' + encodeURIComponent(token) +
-                           '&url=' + encodeURIComponent(url) +
-                           '&title=' + encodeURIComponent(meta.name || '');
+    /* The handover the player reads — shaped and written by Models so this,
+       Next episode and catch-up all hand over the same fields. It carries a
+       one-shot token pairing it with this navigation; the rest of the season
+       (for Next episode) and `search_name` (the SERIES name for an episode,
+       which is what OpenSubtitles can match) ride along. */
+    var handover = Models.handover({
+        url: url, key: (meta.type === 'episode' ? 'e:' : 'm:') + meta.id,
+        type: meta.type, id: meta.id, ext: meta.ext,
+        name: meta.name, icon: meta.icon,
+        series_id: meta.series_id, season: meta.season, episode: meta.episode,
+        resume: meta.resume, subs: subs,
+        series_name: meta.series_name, playlist: meta.playlist, playlist_index: meta.playlist_index,
+        search_name: meta.search_name, year: meta.year, tmdb_id: meta.tmdb_id, imdb_id: meta.imdb_id
+    });
+    Nav.go(Models.storeHandover(handover, '../pages/player.html'));
 }
 
 function playCurrentMovie() {
     if (!detailItem) return;
     var item = detailItem;
+    /* The file type is part of the stream URL, so a title that arrived without
+       one (from an older index, or a My List entry) waits for the panel to say
+       what it is rather than guessing ".mp4" — the subtitle race below would
+       otherwise start playback after 2.5s with the guess. The lookup settles
+       either way, so this can't hang. */
+    if (!item.container_extension && item.stream_id) {
+        lazyFetchVodInfo(item).then(function () {
+            if (detailItem === item) startMovie(item);
+        });
+        return;
+    }
+    startMovie(item);
+}
+
+function startMovie(item) {
     var prog = loadProgress()['m:' + item.stream_id];
     var ext  = item.container_extension || 'mp4';
     playWhenSubsReady(item, function (subs) {
@@ -386,10 +376,15 @@ function playCurrentMovie() {
    only a sidecar look. */
 function resumePlay(entry) {
     var isEpisode = entry.type === 'episode';
+    /* For a movie, the panel's own answer about the file type wins over the
+       one saved with the progress: titles played from search before that was
+       fixed were saved as ".mp4" whatever they really were, and resuming them
+       failed the same way. */
+    var lookup = { stream_id: entry.id };
     var build = function (subs, extra) {
         var m = {
             type: isEpisode ? 'episode' : 'movie',
-            id: entry.id, ext: entry.ext,
+            id: entry.id, ext: (!isEpisode && lookup.container_extension) || entry.ext,
             name: entry.name, icon: entry.icon,
             series_id: entry.series_id, season: entry.season, episode: entry.episode,
             resume: entry.pos || 0,
@@ -403,7 +398,9 @@ function resumePlay(entry) {
         resumeEpisode(entry, build);
         return;
     }
-    playWhenSubsReady({ stream_id: entry.id }, build, buildMovieUrl(entry.id, entry.ext));
+    lazyFetchVodInfo(lookup).then(function () {
+        playWhenSubsReady(lookup, build, buildMovieUrl(entry.id, lookup.container_extension || entry.ext));
+    });
 }
 
 /* Resuming an episode has to rebuild the season alongside it. Continue Watching

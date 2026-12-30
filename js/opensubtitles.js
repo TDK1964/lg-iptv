@@ -16,8 +16,8 @@
  *     OpenSubtitles ever refuses the app's origin the errors surface verbatim in
  *     the player menu rather than failing silently.
  *
- * ES5-friendly (Babel target Chrome 38): no fetch options beyond what
- * polyfills.js guarantees, no template literals in the shipped output.
+ * ES5-friendly (Babel target Chrome 38): no fetch options beyond what the
+ * whatwg-fetch polyfill supports, no template literals in the shipped output.
  */
 window.OpenSubtitles = (function () {
     'use strict';
@@ -35,7 +35,7 @@ window.OpenSubtitles = (function () {
         try { return localStorage.getItem(key) || fallback || ''; } catch (e) { return fallback || ''; }
     }
     function set(key, val) {
-        try { localStorage.setItem(key, val); } catch (e) {}
+        Store.setRaw(key, val);
     }
 
     function apiKey()   { return get(KEY_API_KEY); }
@@ -62,7 +62,13 @@ window.OpenSubtitles = (function () {
     function request(path, opts) {
         opts = opts || {};
         if (!configured()) return Promise.reject(new Error('No OpenSubtitles API key set. Add one in Settings → Subtitles.'));
-        return fetch(API + path, opts).then(function (r) {
+        /* Net.timed rather than bare fetch: without a timeout that actually
+           fires (webOS 4/5 have no real AbortController) a slow API left the
+           subtitle menu on "Searching…" indefinitely. */
+        var timed = (typeof Net !== 'undefined' && Net.timed)
+            ? Net.timed(API + path, opts, 15000)
+            : fetch(API + path, opts);
+        return timed.then(function (r) {
             return r.text().then(function (text) {
                 var body = null;
                 try { body = text ? JSON.parse(text) : null; } catch (e) {}

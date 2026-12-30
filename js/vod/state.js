@@ -16,7 +16,9 @@
    Local aliases for the core modules. They read better at the density this
    file uses them, and they keep the call sites short enough to stay on one
    line, which most of the rendering code depends on for legibility. */
-var cfg = Config.resolve();
+/* Not `cfg`: Live TV's state.js has a global of that name, and both are
+   screens of one page in index.html (js/shell.js). */
+var vodCfg = Config.resolve();
 
 /* The VOD caches used to be keyed by the server URL, which two accounts on one
    provider host share — so a second line saw the first one's category and
@@ -32,13 +34,43 @@ var cfg = Config.resolve();
     } catch (e) {}
 }());
 
-function apiUrl(params)          { return Config.apiUrl(cfg, params); }
-function buildMovieUrl(id, ext)  { return Config.movieUrl(cfg, id, ext); }
-function buildEpisodeUrl(id, ext){ return Config.episodeUrl(cfg, id, ext); }
+function apiUrl(params)          { return Config.apiUrl(vodCfg, params); }
+function buildMovieUrl(id, ext)  { return Config.movieUrl(vodCfg, id, ext); }
+function buildEpisodeUrl(id, ext){ return Config.episodeUrl(vodCfg, id, ext); }
 function cacheGet(key)           { return Store.cacheGet(key); }
 function cacheSet(key, data)     { return Store.cacheSet(key, data); }
 function fetchJSON(url)          { return Net.json(url); }
 function fetchCached(key, url)   { return Net.cachedJSON(key, url); }
+
+/* ── Lists, shaped before caching ─────────────────────────────────────────
+   Every rail caches its category's full list, and a panel's VOD objects
+   carry two dozen fields — trailers, TMDB ids, backdrops, timestamps, flags —
+   of which the cards and the detail view read a handful. Cached whole, a few
+   dozen categories filled the ~5 MB store on their own. `shape` is one of
+   the Models constructors (movie, series, category), so a list from here has
+   exactly the fields the same record has everywhere else in the app. */
+function fetchCachedList(key, url, shape, onFresh) {
+    function download(behind) {
+        return fetchJSON(url).then(function (data) {
+            var list = Array.isArray(data) ? data.map(function (row) { return shape(row); }) : [];
+            /* Behind a saved list, an empty answer is a failed refresh (an
+               error page, an expired line), not a category emptied. */
+            if (list.length || !behind) Store.cacheSet(key, list);
+            return list;
+        });
+    }
+    /* A saved list is used straight away, however old (up to the week Store
+       keeps lists). Past the five hours lists used to last, a new copy is
+       downloaded behind it: for next time, and for onFresh if it differs. */
+    var hit = Store.cacheEntry(key, Store.LIST_KEEP_MS);
+    if (!hit) return download(false);
+    if (Date.now() - hit.ts > Store.DEFAULT_TTL) {
+        download(true).then(function (list) {
+            if (onFresh && list.length && JSON.stringify(list) !== JSON.stringify(hit.data)) onFresh(list);
+        })['catch'](function () {});
+    }
+    return Promise.resolve(hit.data);
+}
 
 function escHtml(s) {
     return String(s == null ? '' : s).replace(/&/g, '&amp;').replace(/</g, '&lt;')

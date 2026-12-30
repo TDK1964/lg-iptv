@@ -12,13 +12,87 @@
  *      is rem, so this scales the whole UI in one shot. Deferring it flashes
  *      the entire interface at the wrong size on every navigation.
  *
- * Plain ES5, no dependencies — this runs ahead of polyfills.js.
+ * Plain ES5, no dependencies — this runs ahead of every polyfill.
  * Replaces the older ui-scale.js; window.UIScale is unchanged.
  */
 (function () {
     'use strict';
 
     var docEl = document.documentElement;
+
+    /* ══════════════════════════════════════════════════════════════════════
+       Error log
+       ══════════════════════════════════════════════════════════════════════
+       A retail TV has no console, so a script that crashes on one model is
+       invisible: the user sees a blank list or a dead button and reports "it
+       doesn't work". Every uncaught error and unhandled promise rejection is
+       recorded here instead — page, message, file:line — and shown in
+       Settings → Diagnostics, which can hand it over as a QR code. Installed
+       first thing on every page, so it sees failures in every script after it.
+
+       Repeats of the same error are counted rather than stored again, and the
+       log keeps the 15 most recent. Stream URLs and API queries carry the
+       account's credentials, so those are masked before anything is stored. */
+    var ERROR_KEY = 'iptv_error_log';
+    var ERROR_MAX = 15;
+
+    function maskSecrets(s) {
+        return String(s === null || s === undefined ? '' : s)
+            .replace(/\/(live|movie|series|timeshift)\/[^\/\s?#]+\/[^\/\s?#]+\//gi, '/$1/***/***/')
+            .replace(/([?&](username|password|api_key|token)=)[^&\s#]*/gi, '$1***');
+    }
+
+    function readErrors() {
+        try {
+            var log = JSON.parse(localStorage.getItem(ERROR_KEY) || '[]');
+            return Object.prototype.toString.call(log) === '[object Array]' ? log : [];
+        } catch (e) { return []; }
+    }
+
+    function recordError(message, source, line, col, stack) {
+        try {
+            var page = (window.location.pathname.split('/').pop() || 'index.html');
+            /* index.html shows several screens (js/shell.js): say which. */
+            try { if (window.Shell && window.Nav) page += '#' + Nav.current(); } catch (e2) { /* page alone */ }
+            var file = String(source || '').split('?')[0].split('/').pop();
+            var msg  = maskSecrets(message).slice(0, 300);
+            var at   = file ? file + ':' + (line || 0) + (col ? ':' + col : '') : '';
+            var id   = page + '|' + msg + '|' + at;
+            var log  = readErrors();
+            for (var i = 0; i < log.length; i++) {
+                if (log[i].id === id) {
+                    var seen = log.splice(i, 1)[0];
+                    seen.n = (seen.n || 1) + 1;
+                    seen.ts = Date.now();
+                    log.unshift(seen);
+                    localStorage.setItem(ERROR_KEY, JSON.stringify(log));
+                    return;
+                }
+            }
+            log.unshift({ id: id, ts: Date.now(), page: page, msg: msg, at: at,
+                          stack: maskSecrets(stack).slice(0, 500), n: 1 });
+            localStorage.setItem(ERROR_KEY, JSON.stringify(log.slice(0, ERROR_MAX)));
+        } catch (e) {}
+    }
+
+    window.onerror = function (message, source, line, col, err) {
+        recordError(message, source, line, col, err && err.stack);
+    };
+    if (window.addEventListener) {
+        window.addEventListener('unhandledrejection', function (e) {
+            var r = e && e.reason;
+            var msg = (r && r.message) ? (r.name ? r.name + ': ' : '') + r.message : String(r);
+            recordError('Unhandled promise rejection: ' + msg, '', 0, 0, r && r.stack);
+        });
+    }
+
+    window.ErrorLog = {
+        KEY: ERROR_KEY,
+        list: readErrors,
+        record: recordError,
+        mask: maskSecrets,
+        clear: function () { try { localStorage.removeItem(ERROR_KEY); } catch (e) {} }
+    };
 
     /* ══════════════════════════════════════════════════════════════════════
        Platform capabilities
@@ -40,16 +114,23 @@
     }
 
     var WEBOS_BY_CHROMIUM = {
-        38: '3.x', 53: '4.x', 68: '5.x', 79: '6.x', 87: '22', 94: '23', 108: '24'
+        38: '3.x', 53: '4.x', 68: '5.x', 79: '6.x', 87: '22', 94: '23', 108: '24', 120: '25'
     };
 
     var chromium = chromiumVersion();
     var isWebOS  = /Web0S|webOS/i.test(navigator.userAgent || '');
 
-    /* A missing/unparseable Chromium version means a desktop browser used for
-       development, not an ancient TV — treat unknown as modern so testing
-       isn't silently done against the legacy code paths. */
-    var isLegacy = chromium > 0 && chromium <= 68;
+    /* webOS 1.x and 2.x predate Chromium entirely — their browser is WebKit
+       (537/538) and the user agent carries no Chrome/ token at all. Those are
+       the OLDEST sets, so "no Chromium version" on webOS means legacy, not
+       modern; it used to fall through to the modern tier and get the rounded,
+       clipped PiP that the hardware video plane can't display. */
+    var preChromiumWebOS = isWebOS && !chromium;
+
+    /* Off webOS, a missing/unparseable Chromium version means a desktop
+       browser used for development, not an ancient TV — treat unknown as
+       modern so testing isn't silently done against the legacy code paths. */
+    var isLegacy = (chromium > 0 && chromium <= 68) || preChromiumWebOS;
 
     /* ── VIDEO PLANE ──────────────────────────────────────────────────────────
        On legacy webOS the decoder writes straight to a hardware overlay plane
@@ -89,11 +170,35 @@
     try { pipMode = localStorage.getItem(PIP_MODE_KEY) || 'auto'; } catch (e) { pipMode = 'auto'; }
     if (pipMode !== 'compat' && pipMode !== 'standard') pipMode = 'auto';
 
+    /* ── Flex gap ─────────────────────────────────────────────────────────────
+       `gap` on a flex container only works from Chromium 84 — so not on webOS
+       3, 4, 5 or 6 — and an unsupported gap is silently zero. The generated
+       stylesheets (tools/build-css.js) carry margin equivalents scoped to
+       html.no-flex-gap. Measured rather than inferred from the version: a
+       two-child column with a 1px row-gap is 1px tall exactly when gap works. */
+    function supportsFlexGap() {
+        try {
+            var probe = document.createElement('div');
+            probe.style.cssText = 'display:flex;flex-direction:column;row-gap:1px;' +
+                                  'position:absolute;visibility:hidden';
+            probe.appendChild(document.createElement('div'));
+            probe.appendChild(document.createElement('div'));
+            docEl.appendChild(probe);
+            var ok = probe.scrollHeight === 1;
+            docEl.removeChild(probe);
+            return ok;
+        } catch (e) {
+            return chromium >= 84;
+        }
+    }
+    var flexGap = supportsFlexGap();
+
     var classes = ['plat-chromium-' + (chromium || 'unknown')];
     if (isWebOS)        classes.push('plat-webos');
     if (isLegacy)       classes.push('plat-legacy');
     else                classes.push('plat-modern');
     if (videoPlaneOnly) classes.push('plat-video-plane');
+    if (!flexGap)       classes.push('no-flex-gap');
     if (pipMode !== 'auto') classes.push('pip-' + pipMode);
 
     docEl.className = (docEl.className ? docEl.className + ' ' : '') + classes.join(' ');
@@ -103,18 +208,56 @@
        being drawn in compatibility mode?") and not just repeat the detection. */
     var pipCompatActive = pipMode === 'compat' || (pipMode === 'auto' && videoPlaneOnly);
 
+    /* ── Polyfill bundle ──────────────────────────────────────────────────────
+       dist/js/vendor/compat.js (tools/build-compat.js) brings Chromium 38 and
+       the WebKit of webOS 1/2 up to what the app and hls.js use: ~80 KB to
+       parse and run on every page. Every module the app needs from it is native
+       and spec-compliant from Chromium 67, so a newer TV only gets the bundle
+       when something is actually missing — webOS 5.40 is Chromium 68 with no
+       AbortController. Each page writes the bundle in, where its <script> tag
+       used to be, when Platform.polyfills says so (or when this file failed
+       before it could say). tools/build-compat.js checks COMPAT_NATIVE_FROM
+       against its module list on every build; keep the checks below in step
+       with it. */
+    var COMPAT_NATIVE_FROM = 67;
+
+    function has(o, k) { return !!o && typeof o[k] === 'function'; }
+    function needsCompat() {
+        if (!(chromium >= COMPAT_NATIVE_FROM)) return true;
+        try {
+            var S = window.Symbol, A = Array.prototype, U8 = window.Uint8Array, NL = window.NodeList;
+            var ok = has(window, 'fetch') && has(window, 'AbortController') &&
+                has(window, 'Promise') && has(window, 'Map') && has(window, 'Set') &&
+                has(window, 'Symbol') && typeof S.iterator === 'symbol' && has(A, S.iterator) &&
+                has(Array, 'from') && has(A, 'find') && has(A, 'findIndex') && has(A, 'includes') && has(A, 'fill') &&
+                has(String.prototype, 'includes') && has(String.prototype, 'startsWith') &&
+                has(String.prototype, 'endsWith') && has(String.prototype, 'repeat') &&
+                has(Object, 'assign') && has(Object, 'entries') && has(Object, 'values') &&
+                has(Number, 'isNaN') && has(Number, 'isFinite') &&
+                has(U8, 'from') && has(U8 && U8.prototype, 'slice') && has(U8 && U8.prototype, 'fill') &&
+                has(U8 && U8.prototype, 'includes') && has(U8 && U8.prototype, 'lastIndexOf') &&
+                has(NL && NL.prototype, 'forEach') && has(NL && NL.prototype, S.iterator);
+            return !ok;
+        } catch (e) { return true; }
+    }
+
+    var polyfills = needsCompat();
+
     window.Platform = {
         chromium:       chromium,
+        polyfills:      polyfills,
         isWebOS:        isWebOS,
         isLegacy:       isLegacy,
         videoPlaneOnly: videoPlaneOnly,
         maxDecoders:    maxDecoders,
-        webosVersion:   WEBOS_BY_CHROMIUM[chromium] || '',
+        flexGap:        flexGap,
+        webosVersion:   WEBOS_BY_CHROMIUM[chromium] || (preChromiumWebOS ? '1.x/2.x' : ''),
         PIP_MODE_KEY:   PIP_MODE_KEY,
         pipMode:        pipMode,
         pipCompatActive: pipCompatActive,
         /* Human-readable one-liner for Settings → Diagnostics. */
         describe: function () {
+            if (preChromiumWebOS) return 'WebKit  ·  webOS 1.x/2.x';
             var s = chromium ? 'Chromium ' + chromium : 'Chromium unknown';
             if (WEBOS_BY_CHROMIUM[chromium]) s += '  ·  webOS ' + WEBOS_BY_CHROMIUM[chromium];
             else if (isWebOS) s += '  ·  webOS (unrecognised build)';
@@ -180,6 +323,9 @@
 
     function recordTiming() {
         try {
+            /* Feature-detected: webOS 1/2 have no performance.timing, and then
+               simply record nothing. */
+            // eslint-disable-next-line compat/compat
             var t = window.performance && window.performance.timing;
             if (!t || !t.navigationStart) return;
             var ready = t.domContentLoadedEventEnd - t.navigationStart;
