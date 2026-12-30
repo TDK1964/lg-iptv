@@ -1,5 +1,5 @@
 window.IPTV_CONFIG = {
-    server_url: "",
-    username:   "",
-    password:   ""
+    server_url: "https://le.thund.re",
+    username:   "cwp52AJ5",
+    password:   "mCwUQHX8"
 };

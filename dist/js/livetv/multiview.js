@@ -87,7 +87,7 @@ window.Multiview = function () {
      stacked on the right) and uniform-grid arithmetic gets it wrong: it
      places index 2 bottom-LEFT, so DOWN from the big tile jumped to the
      bottom-right pane and index 1 had no way down at all.
-      Each entry maps a tile index to its neighbour in each direction, -1 for
+       Each entry maps a tile index to its neighbour in each direction, -1 for
      "nothing that way". Must stay in step with the percentages in
      assets/multiview.css. */
   var LAYOUTS = {
@@ -321,7 +321,7 @@ window.Multiview = function () {
      START QUEUE
      ══════════════════════════════════════════════════════════════════════════
      Tiles are started one at a time, never together.
-      Four simultaneous starts is the worst request pattern available here. Each
+       Four simultaneous starts is the worst request pattern available here. Each
      one is a manifest fetch followed immediately by segment fetches, so the
      burst is far larger than four requests; IPTV panels commonly rate-limit or
      cap concurrent connections per account and answer the extra ones with 403
@@ -329,7 +329,7 @@ window.Multiview = function () {
      in the same instant is exactly when the platform hands back failures. All
      of that surfaces as "tiles 3 and 4 are black", which reads as a broken
      feature rather than as asking for too much at once.
-      The gap is adaptive rather than a fixed sleep: the next tile starts as
+       The gap is adaptive rather than a fixed sleep: the next tile starts as
      soon as the previous one actually reports 'playing' (or fails), subject to
      a MIN floor so a fast panel still gets spaced requests, and a MAX ceiling
      so one dead channel cannot stall the rest of the grid behind it. In
@@ -440,7 +440,7 @@ window.Multiview = function () {
      the name answers "what am I now on?", which is a question about the tile
      you just moved to, so the other three showing theirs permanently is noise
      over the picture rather than information.
-      One shared timer, and every label is cleared on each call — moving
+       One shared timer, and every label is cleared on each call — moving
      quickly between tiles must not leave the previous one's name behind. */
   function flashLabel() {
     clearTimeout(_labelTimer);
@@ -555,7 +555,7 @@ window.Multiview = function () {
   /* ── Key handling ─────────────────────────────────────────────────────────
      Called from dpad.js before anything else while multiview is open, so the
      page's own navigation cannot act on the same press.
-      Only keys this screen actually handles are consumed. Swallowing
+       Only keys this screen actually handles are consumed. Swallowing
      everything would also swallow whatever the platform routes through the
      page — volume being the one that matters — and a multiview that mutes the
      remote is worse than one that ignores a stray press. */

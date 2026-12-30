@@ -37,7 +37,7 @@ window.Net = function () {
 
   /* fetch() with a timeout that holds on every webOS version, resolving with
      the raw Response whatever its status.
-      The timer rejects the promise ITSELF rather than relying on abort() to
+       The timer rejects the promise ITSELF rather than relying on abort() to
      make fetch reject. On webOS 4 and 5 there is no native AbortController,
      and a polyfilled signal can't be handed to the TV's native fetch — an
      older version of the app stubbed it so abort() cancelled nothing, and

@@ -1,11 +1,13 @@
 {
   "name": "lgiptv",
-  "version": "1.0.0",
+  "version": "1.0.31",
   "description": "A fast, lightweight IPTV player built for webOS TVs by LG.",
   "main": "index.js",
   "scripts": {
     "build": "babel js --out-dir dist/js && node tools/build-compat.js && node tools/build-css.js && node tools/build-bundles.js",
     "build:css": "node tools/build-css.js",
+    "stage": "node tools/package-files.js output/app",
+    "package": "powershell -ExecutionPolicy Bypass -File tools/make-ipk.ps1",
     "where": "node tools/where.js",
     "lint": "eslint js assets/boot.js && stylelint \"dist/css/*.css\"",
     "test": "npm run test:unit && npm run test:e2e",

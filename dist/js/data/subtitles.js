@@ -255,7 +255,7 @@ window.Subs = function () {
      They need opposite responses — one is the provider's limit, the other is
      our bug — and there is no console on a TV to tell them apart. So the reply
      describes itself, in place, on the GREEN overlay.
-      Reports the shape rather than the contents: enough to recognise a missed
+       Reports the shape rather than the contents: enough to recognise a missed
      format, without putting a wall of provider JSON on screen. */
   function describePayload(data) {
     if (data === null || data === undefined) return 'reply empty';
@@ -436,10 +436,10 @@ window.Subs = function () {
      speculative request — but only when the API gave us no files, and only
      with two guards, because the same URL on a panel that ignores extensions
      returns the MOVIE:
-        • a Range header caps what we ask for at 128 KB
+         • a Range header caps what we ask for at 128 KB
        • the response is rejected before its body is read unless the
          content-type looks textual and the length is subtitle-sized
-      Then the body itself must actually look like SRT or WebVTT. A panel's
+       Then the body itself must actually look like SRT or WebVTT. A panel's
      404 page is text/html of a plausible size and would otherwise sail
      through as a "subtitle" that renders as markup over the video. */
   /* SRT and VTT go to a <track> after conversion; ASS/SSA are drawn by
@@ -535,7 +535,7 @@ window.Subs = function () {
   }
 
   /* `streamUrl` is the playback URL — the extension is swapped on a copy.
-      Done in two stages so the common case stays cheap. Stage one is the plain
+       Done in two stages so the common case stays cheap. Stage one is the plain
      name the video has; only if that finds nothing does stage two try the
      language-tagged names ("movie.en.srt" beside "movie.mkv"), which is how a
      lot of providers label them and which the old single-stage probe never

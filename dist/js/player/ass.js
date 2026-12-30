@@ -303,7 +303,7 @@ window.AssSubs = function () {
      animation ones (\t, \fad, \move's motion, \clip) are ignored on purpose
      rather than approximated, because a wrong approximation is more
      distracting than a line that simply sits still.
-      Each tag is matched with its own expression rather than by tokenising the
+       Each tag is matched with its own expression rather than by tokenising the
      block. That is safe here because the patterns all anchor on a digit or
      `&H` immediately after the tag name, which is what keeps \fscx from
      matching \fs, \shad from matching \s, and \be from matching \b — the
@@ -448,7 +448,7 @@ window.AssSubs = function () {
      quoted and stripped of anything that could close the attribute or the
      declaration. The generic fallback is what makes CJK and Cyrillic work
      without bundling a thing: the TV's own font stack resolves them.
-      SINGLE quotes, and that is not cosmetic. These declarations are written
+       SINGLE quotes, and that is not cosmetic. These declarations are written
      into a style="..." attribute via innerHTML, so a double-quoted family name
      closes the attribute early — the browser then reads the rest of the
      declaration list as stray HTML attributes and silently drops every
@@ -486,7 +486,7 @@ window.AssSubs = function () {
      a 2.39:1 film in a 16:9 box has black bars top and bottom, and an overlay
      stretched over the whole element puts every bottom-aligned line inside the
      lower bar, where the TV's own overscan can clip it off entirely.
-      Everything inside is then scaled from the script's PlayRes to those
+       Everything inside is then scaled from the script's PlayRes to those
      pixels, which is what makes \pos land where the author put it. */
   function geometry() {
     if (!_video) return null;
@@ -528,7 +528,7 @@ window.AssSubs = function () {
      normal flow stack the lines inside each cell is what gives simultaneous
      dialogue its correct vertical order for free — no measuring, no second
      layout pass, and it stays right when a line wraps to two rows.
-      Index 0 is the layer for \pos lines, which set their own coordinates and
+       Index 0 is the layer for \pos lines, which set their own coordinates and
      so belong to no cell. It exists purely so they are CLEARED like everything
      else: appending them straight to the overlay meant a redraw emptied the
      nine cells and left every positioned sign behind, so they piled up and
@@ -670,7 +670,7 @@ window.AssSubs = function () {
      the overlay shares its coordinate space and its fate when the page tears
      the player down. It sits below the OSD because pip-wrap comes first in
      document order and the OSD carries a z-index.
-      Deliberately idempotent for the same video: subtitles arrive in waves —
+       Deliberately idempotent for the same video: subtitles arrive in waves —
      the play handover, then the panel lookup a moment later, then an
      OpenSubtitles download minutes in — and each wave calls this before
      adding. Resetting unconditionally would drop the earlier tracks (and the

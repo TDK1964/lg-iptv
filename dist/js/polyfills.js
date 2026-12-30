@@ -42,14 +42,14 @@ function _typeof(o) { "@babel/helpers - typeof"; return _typeof = "function" == 
      Every D-pad screen in this app moves its focus ring with
      `el.scrollIntoView({ block: 'nearest' })` — seventeen call sites across
      the channel list, the VOD rails, catch-up, settings and the player menu.
-      Old Blink does not understand the dictionary. It does NOT throw, which is
+       Old Blink does not understand the dictionary. It does NOT throw, which is
      what makes this worth polyfilling rather than try/catching: the argument
      is coerced to a boolean, `{}` is truthy, and every one of those calls
      silently becomes `scrollIntoView(true)` — "align to the TOP". So on the
      TVs this app targets, each press of the D-pad yanked the focused row to
      the top of its container instead of nudging it just into view, which
      reads as the list jumping around under you.
-      Installed only where the dictionary is unsupported, and it defers to the
+       Installed only where the dictionary is unsupported, and it defers to the
      native method for the boolean/no-arg forms, so modern engines are
      untouched. `scrollBehavior` in the style object is the detection: CSSOM
      View smooth scrolling shipped alongside the dictionary form. */

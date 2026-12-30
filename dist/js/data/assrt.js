@@ -160,7 +160,7 @@ window.Assrt = function () {
      Returns { text, format } rather than a URL, because Assrt serves the file
      from a host with its own rules and the body has to be decoded here (see
      decode() below). The player accepts either shape.
-      Two of the three routes his implementation has are kept. The third — a
+       Two of the three routes his implementation has are kept. The third — a
      .zip that has to be inflated — is deliberately dropped: it needs a full
      DEFLATE implementation, it is the rare case even upstream ("filelist
      usually covers it"), and a clear "this one is a zip, pick another" beats
@@ -252,17 +252,17 @@ window.Assrt = function () {
      turns "wrong encoding" into a throw we can act on); what follows depends
      on the language, because the two plausible legacy encodings disagree
      about exactly the bytes that matter:
-        Chinese      → GB18030
+         Chinese      → GB18030
        everything   → windows-1252
-      Ordering by language rather than always trying GB18030 first is the fix
+       Ordering by language rather than always trying GB18030 first is the fix
      for a real failure: a CP1252 French or Spanish .srt has bytes like 0xE9
      for "é", and GB18030 maps those high bytes to CJK ideographs — so the
      subtitle came out as English words interleaved with Chinese characters.
      Plain ASCII is unaffected either way, which is why it survives casual
      testing and only shows up on accented text.
-      A CJK sanity check backstops the ordering: if a non-Chinese result decodes
+       A CJK sanity check backstops the ordering: if a non-Chinese result decodes
      to a lot of ideographs, the guess was wrong and the other encoding wins.
-      TextDecoder is feature-detected rather than assumed — it exists on the
+       TextDecoder is feature-detected rather than assumed — it exists on the
      Chrome 38 floor this app targets, but the set of supported encoding labels
      varies by build, and a missing one must degrade rather than throw. */
   function decode(buf, lang) {

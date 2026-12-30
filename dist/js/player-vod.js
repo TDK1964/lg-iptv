@@ -92,14 +92,14 @@ function vodSession(query) {
      itself — subtitles, resume position, the season for Next episode — through
      localStorage. The player has to be sure that handover is for THIS
      navigation and not left over from the last thing that played.
-      That used to be decided by comparing the stored url against the one in the
+       That used to be decided by comparing the stored url against the one in the
      query string. It was too strict: the two strings travel different routes
      (one stored verbatim, the other encoded into a query and decoded back), and
      any difference at all — an encoding subtlety, a launcher that rewrites the
      address, a write that silently failed leaving the previous entry in place —
      threw away the whole handover. The symptom was a player with no subtitles,
      no resume and no next-episode button, and no indication why.
-      So the pairing is now explicit: playItem stamps a one-shot token into both
+       So the pairing is now explicit: playItem stamps a one-shot token into both
      the metadata and the url. Matching tokens means the metadata belongs to
      this navigation, whatever the urls look like. The url comparison stays as
      a fallback for entries written before tokens existed. */
@@ -165,7 +165,7 @@ function vodSession(query) {
      POSITION, not by the OSD — the whole point is to skip something without
      having to wake the controls first, and requiring a keypress to reveal the
      button that saves you a keypress would be self-defeating.
-      Only one can ever be up: intros are at the start, outros at the end. */
+       Only one can ever be up: intros are at the start, outros at the end. */
   var pillEl = null,
     pillAction = null,
     pillTimer = null;
@@ -216,7 +216,7 @@ function vodSession(query) {
        guarantees episode two behaves exactly like episode one. As a screen
        of index.html that is the player starting again; on a page of its
        own, a page load.
-        replace, not a new history entry: BACK goes to history.back(), and
+         replace, not a new history entry: BACK goes to history.back(), and
        with one per episode, after binge-watching four episodes BACK
        replayed episode three instead of leaving the player. */
     Nav.go(Models.storeHandover(handover, 'player.html'), {
@@ -402,7 +402,7 @@ function vodSession(query) {
 
   /* Next episode is only a control when there IS one — a movie, or the last
      episode of a season, gets no dead button on the bar.
-      Shown or hidden in place rather than removed from the row: the season may
+       Shown or hidden in place rather than removed from the row: the season may
      arrive after this runs (see Episodes.resolveSeason), and a button spliced
      out of the focus array can't come back. Navigation skips hidden controls,
      so an invisible entry costs nothing. */
@@ -1436,7 +1436,7 @@ function vodSession(query) {
      The second half never becomes a playable track, but it is what lets the
      menu explain an empty list truthfully instead of claiming the title has
      no subtitles at all.
-      Whatever the handover carried is attached immediately, and anything it
+       Whatever the handover carried is attached immediately, and anything it
      missed is chased down in the background against the stream that is
      already playing. See player/subtitles.js — the VOD page races its own
      lookup against a 2s cap, so "no subtitles" from there means "not within

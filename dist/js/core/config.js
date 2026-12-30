@@ -121,7 +121,7 @@ window.Config = function () {
       /* Only trust the resolved URL if it still belongs to this profile —
          otherwise switching profiles silently keeps pointing playback at
          the previous provider's host while using the new credentials.
-          Checked against candidateUrls(), not the raw entries: login also
+           Checked against candidateUrls(), not the raw entries: login also
          tries the http twin of every https entry, so the URL that actually
          worked is frequently one the user never typed. Comparing against
          the typed list alone threw that away on every launch and sent the

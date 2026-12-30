@@ -580,7 +580,7 @@ var IPTVPlayer = /*#__PURE__*/function () {
              demuxer for it. Most Xtream panels expose the same item as HLS
              via an extension swap; when they do, hls.js demuxes in
              software and CAN list those tracks.
-              Added after native, never before it: native is hardware
+               Added after native, never before it: native is hardware
              accelerated and handles HEVC/HDR, so it stays the default and
              this is what RED now switches to when you want track control.
              If the panel doesn't offer it the attempt simply fails and
@@ -1079,7 +1079,7 @@ var IPTVPlayer = /*#__PURE__*/function () {
        it silently does nothing on some streams — a long-standing complaint on
        their own forum that has no official fix. So: apply it, then CHECK, and
        report the truth to the caller instead of assuming success.
-        `done(ok, note)` is called once the result is known (asynchronously for
+         `done(ok, note)` is called once the result is known (asynchronously for
        the native path, since the pipeline needs a moment to react). */
   }, {
     key: "setAudioTrack",
@@ -1271,7 +1271,7 @@ var IPTVPlayer = /*#__PURE__*/function () {
        ORIGINAL times are stashed on first touch (_baseStart/_baseEnd) and every
        adjustment is computed from those, so repeated nudges can't accumulate
        rounding drift the way successive relative shifts would.
-        hls.js feeds cues in as segments load, so newly-arrived cues would be
+         hls.js feeds cues in as segments load, so newly-arrived cues would be
        unshifted. A light 1s watcher re-applies the offset to anything it hasn't
        stamped yet; it's idempotent precisely because of the base times above. */
   }, {
@@ -1334,7 +1334,7 @@ var IPTVPlayer = /*#__PURE__*/function () {
        each new track into 'hidden' briefly: a disabled track has null cues, and
        'hidden' makes the engine parse them without displaying anything. Then
        hand it back to whatever mode it was in.
-        Note this can only surface tracks the platform actually exposes. webOS's
+         Note this can only surface tracks the platform actually exposes. webOS's
        in-band handling is limited (frequently only the first embedded track of
        an MKV is readable at all), so an empty list here is often the platform,
        not the app — which is what the external-subtitle path is for. */

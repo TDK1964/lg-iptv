@@ -205,7 +205,7 @@ window.Favourites = function () {
      The favourites VIEW: individually starred channels first, in the order
      the user arranged them, then everything from starred categories that
      isn't already listed.
-      Ordering matters and is not arbitrary. Hand-picked favourites are the
+       Ordering matters and is not arbitrary. Hand-picked favourites are the
      ones someone reordered deliberately, so they keep their positions at the
      top; a starred category is a bulk "and also all of these", which belongs
      underneath in the provider's own order. Merging the two by provider order

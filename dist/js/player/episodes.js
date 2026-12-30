@@ -84,9 +84,9 @@ window.Episodes = function () {
   /* ── Playlist ─────────────────────────────────────────────────────────────
      Two ways to get one, and the second is what makes the Next button
      dependable.
-      The fast path is the season the VOD page sent along in the play metadata:
+       The fast path is the season the VOD page sent along in the play metadata:
      no request, available the instant the page loads.
-      The fallback is fetching it here from series_id. That path exists because
+       The fallback is fetching it here from series_id. That path exists because
      the fast one has too many ways to come up empty — resuming from Continue
      Watching, a localStorage write that hit quota, returning to a title by
      any route that didn't come through the episode list. Every one of those
